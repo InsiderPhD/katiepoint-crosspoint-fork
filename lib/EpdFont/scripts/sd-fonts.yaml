@@ -34,7 +34,7 @@
 # built-in Bookerly sizes), so an SD family's Small is the same size as Bookerly's.
 # Families whose scripts need a shaping engine or right-to-left layout (Hebrew,
 # Arabic, the Indic scripts) are not here: the firmware cannot lay them out yet.
-# Published as the `sd-fonts` release of InsiderPhD/crosspoint-reader for manual
+# Published as the `sd-fonts` release of InsiderPhD/katiepoint for manual
 # install; the device's Font Download screen reads upstream's crosspoint-fonts
 # catalog (FONT_MANIFEST_URL), which the device matches to the ladder by rank.
 #

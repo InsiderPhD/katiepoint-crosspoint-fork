@@ -96,7 +96,7 @@ For project scope, see [SCOPE.md](SCOPE.md).
 
 ## Installing
 
-Prebuilt firmware is published on the [Releases page](https://github.com/InsiderPhD/crosspoint-reader/releases). Already running KatiePoint? Update over the air via **Settings → Check for updates** (OTA pulls the latest release from this repo; an SD card must be inserted while it stages the image). You can also flash a release `firmware.bin` via Download-from-URL or SD-card recovery. To build from source instead, see [Development](#development) below.
+Prebuilt firmware is published on the [Releases page](https://github.com/InsiderPhD/katiepoint/releases). Already running KatiePoint? Update over the air via **Settings → Check for updates** (OTA pulls the latest release from this repo; an SD card must be inserted while it stages the image). You can also flash a release `firmware.bin` via Download-from-URL or SD-card recovery. To build from source instead, see [Development](#development) below.
 
 If you want the official **upstream CrossPoint** firmware instead — flashable from a web page with no local toolchain — head to https://xteink.dve.al/. That site can also revert your device to the original Xteink firmware via the "Swap boot partition" controls at https://xteink.dve.al/debug.
 

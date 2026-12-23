@@ -4,6 +4,12 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
+## Unreleased
+
+- **The repo is now `InsiderPhD/katiepoint`**: the update check asks there and follows GitHub's redirects (`OtaUpdater::checkForUpdate`). Builds up to 2.1.0-rc3 have `InsiderPhD/crosspoint-reader` built in and follow none, so that address is now a small repo holding copies of recent releases: run `scripts/mirror_release.sh <tag>` after publishing one.
+
+---
+
 ## 2.1.0-rc3 — one-pass anti-aliased text, 16-Level text on the X4 Pro, Search Book (2026-12-23, pre-release)
 
 - **Anti-aliased text in one refresh on the Picco and X4 Pro** (EPUB and TXT, Text Anti-Aliasing = Default): the page and its grey edges go out together instead of the greys arriving in a second pass. One grey shade instead of two. Pages with pictures, XTCH, dark mode and 16-Level text keep their own paths (`ReaderUtils::ReaderRefreshScope`, `onePassPage` in `EpubReaderActivity::renderContents`). On the X4 Pro the first screen opened from the page is drawn with a cleaning refresh.
@@ -227,7 +233,7 @@ Settings → System → Sync Clock on Boot (`bootClockSync`, default on) gates t
 
 ### SD font set at the 8/10/12/14 ladder
 
-`lib/EpdFont/scripts/sd-fonts.yaml` is rebuilt from upstream's: the 28 Latin, Greek, Cyrillic, Korean and Japanese families plus OpenDyslexic and JetBrains Mono, all at this firmware's 8/10/12/14 pt (Hebrew, Arabic and the Indic families stay out until the firmware can shape and lay them out). The output is the [`sd-fonts` release](https://github.com/InsiderPhD/crosspoint-reader/releases/tag/sd-fonts) for manual or web-page install; Font Download keeps reading upstream's `crosspoint-fonts` catalog, which the device matches to the ladder by rank. `fontconvert_sdcard.py` gains the `hebrew`, `arabic` and `ipa-chars` presets, explicit `(0xXXXX-0xYYYY)` ranges and upstream's wider `reading` preset so the shared yaml builds, and stores a glyph whose bitmap does not fit the record (OpenDyslexic Bold U+1E04 is 296 rows tall) as a blank advance instead of failing the family. The build's download and output folders are ignored.
+`lib/EpdFont/scripts/sd-fonts.yaml` is rebuilt from upstream's: the 28 Latin, Greek, Cyrillic, Korean and Japanese families plus OpenDyslexic and JetBrains Mono, all at this firmware's 8/10/12/14 pt (Hebrew, Arabic and the Indic families stay out until the firmware can shape and lay them out). The output is the [`sd-fonts` release](https://github.com/InsiderPhD/katiepoint/releases/tag/sd-fonts) for manual or web-page install; Font Download keeps reading upstream's `crosspoint-fonts` catalog, which the device matches to the ladder by rank. `fontconvert_sdcard.py` gains the `hebrew`, `arabic` and `ipa-chars` presets, explicit `(0xXXXX-0xYYYY)` ranges and upstream's wider `reading` preset so the shared yaml builds, and stores a glyph whose bitmap does not fit the record (OpenDyslexic Bold U+1E04 is 296 rows tall) as a blank advance instead of failing the family. The build's download and output folders are ignored.
 
 ## 2.0.0 — November 2026
 

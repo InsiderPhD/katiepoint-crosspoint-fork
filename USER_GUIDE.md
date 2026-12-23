@@ -870,7 +870,7 @@ To replace the logo shown while the device starts: in **Browse Files**, hold **C
 - **From SD card:** put a release `firmware.bin` on the card and use **Settings → System → SD Firmware Update**.
 - **From URL:** **Settings → Developer → Download from URL**.
 
-Prebuilt firmware is on the [Releases page](https://github.com/InsiderPhD/crosspoint-reader/releases).
+Prebuilt firmware is on the [Releases page](https://github.com/InsiderPhD/katiepoint/releases).
 
 ### Switching firmware (CrossPoint, CrossInk)
 

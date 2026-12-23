@@ -12,7 +12,9 @@
 #include "util/AsciiParse.h"
 
 namespace {
-constexpr char latestReleaseUrl[] = "https://api.github.com/repos/InsiderPhD/crosspoint-reader/releases/latest";
+// Builds up to 2.1.0-rc3 ask InsiderPhD/crosspoint-reader instead and follow no redirect;
+// scripts/mirror_release.sh keeps that repo's releases up to date for them.
+constexpr char latestReleaseUrl[] = "https://api.github.com/repos/InsiderPhD/katiepoint/releases/latest";
 
 // Pre-release channel (Dev Mode -> "Enable Pre-Releases"). /releases/latest
 // deliberately skips prereleases -- that is exactly how stable devices are kept
@@ -21,7 +23,7 @@ constexpr char latestReleaseUrl[] = "https://api.github.com/repos/InsiderPhD/cro
 // response: the body streams through the parser and is never buffered, but each
 // release carries its full release notes, so ask for a window rather than the
 // default 30.
-constexpr char releaseListUrl[] = "https://api.github.com/repos/InsiderPhD/crosspoint-reader/releases?per_page=10";
+constexpr char releaseListUrl[] = "https://api.github.com/repos/InsiderPhD/katiepoint/releases?per_page=10";
 
 // SD staging slot for the downloaded image, shared by downloadUpdate() and
 // flashUpdate(). Reuses the SD recovery temp path; kept on SD root so a
@@ -74,6 +76,8 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   freeink::SecureHttpClient http;
   http.setInsecure();
   http.setTimeout(15000);
+  // GitHub answers a renamed repo with a 301; without this a rename ends updates.
+  http.setFollowRedirects(3);
   // GitHub's API rejects UA-less requests.
   http.setUserAgent("CrossPoint-ESP32-" CROSSPOINT_VERSION);
   if (!http.begin(releaseUrl)) {

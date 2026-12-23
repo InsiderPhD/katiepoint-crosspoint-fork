@@ -16,7 +16,7 @@ branch. Until then those come out two steps larger than Bookerly.
 
 This repository also publishes its own set of `.cpfont` files cut at exactly
 8/10/12/14 pt, for manual or web-page install:
-[`sd-fonts` release](https://github.com/InsiderPhD/crosspoint-reader/releases/tag/sd-fonts).
+[`sd-fonts` release](https://github.com/InsiderPhD/katiepoint/releases/tag/sd-fonts).
 It is built from `lib/EpdFont/scripts/sd-fonts.yaml` and includes JetBrains
 Mono, which upstream's catalog does not have, and OpenDyslexic, Inter and the
 other families that used to be built in.
@@ -42,7 +42,7 @@ There are three ways to install fonts:
 ### Option 3: Manual SD card copy
 
 1. Download font files from the
-   [`sd-fonts` release](https://github.com/InsiderPhD/crosspoint-reader/releases/tag/sd-fonts)
+   [`sd-fonts` release](https://github.com/InsiderPhD/katiepoint/releases/tag/sd-fonts)
    (KatiePoint sizes) or upstream's
    [`crosspoint-fonts` releases](https://github.com/crosspoint-reader/crosspoint-fonts/releases)
 2. Copy font family folders to `/.crosspoint/fonts/` on your SD card:

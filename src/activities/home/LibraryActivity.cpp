@@ -20,6 +20,7 @@
 
 #include "../settings/BookFusionCoverRefreshActivity.h"
 #include "../util/ConfirmationActivity.h"
+#include "../util/KeyboardEntryActivity.h"
 #include "BookDetailsActivity.h"
 #include "BookFusionBookIdStore.h"
 #include "CrossPointSettings.h"
@@ -33,6 +34,7 @@
 #include "components/icons/cover.h"
 #include "fontIds.h"
 #include "util/BookFinished.h"
+#include "util/NameFilter.h"
 #include "util/SyncBookLauncher.h"
 #include "util/TouchListNav.h"
 #include "util/WifiTimeSync.h"
@@ -135,6 +137,10 @@ void LibraryActivity::onExit() {
   tagCacheReady = false;
   dateAddedCacheReady = false;
   pendingSortRebuild = false;
+  pendingSearchRebuild = false;
+  swallowKeyRelease = false;
+  searchQuery.clear();
+  searchQuery.shrink_to_fit();
 }
 
 void LibraryActivity::invalidateIndexCache() { LibraryScan::invalidateIndex(); }
@@ -467,6 +473,23 @@ bool LibraryActivity::rebuildView() {
       if (!hidden) rows[count++] = ordinal;
     }
   }
+  // Search: keep the books whose indexed title or author matches. Two seeks per
+  // book; the two strings are reused, so they stop allocating once they have
+  // grown to the longest title.
+  if (!searchQuery.empty()) {
+    std::string title;
+    std::string author;
+    uint16_t kept = 0;
+    for (uint16_t i = 0; i < count; i++) {
+      library::ClixRecord record{};
+      if (index.readRecord(rows[i], record) && index.readDisplayText(record, title, author) &&
+          (NameFilter::contains(title, searchQuery) || NameFilter::contains(author, searchQuery))) {
+        rows[kept++] = rows[i];
+      }
+      if ((i & 0x1Fu) == 0x1Fu) vTaskDelay(1);  // keep the watchdog fed on a large library
+    }
+    count = kept;
+  }
   view = std::move(rows);
   viewCount = count;
   return true;
@@ -715,6 +738,17 @@ void LibraryActivity::rebuildSortedIndices() {
                                        [this](const uint16_t i) { return BookFinished::isFinished(bookPaths[i]); }),
                         sortedIndices.end());
   }
+  if (!searchQuery.empty()) {
+    sortedIndices.erase(
+        std::remove_if(sortedIndices.begin(), sortedIndices.end(),
+                       [this](const uint16_t i) {
+                         if (NameFilter::contains(filenameView(bookPaths[i]), searchQuery)) {
+                           return false;
+                         }
+                         return !(authorCacheReady && NameFilter::contains(authorCache[i], searchQuery));
+                       }),
+        sortedIndices.end());
+  }
 }
 
 std::string LibraryActivity::pathAtLogicalIndex(size_t logicalIdx) {
@@ -850,6 +884,22 @@ void LibraryActivity::render(RenderLock&&) {
   // A sort mode change can require a metadata pass (book.bin parsing, SD stats)
   // that takes seconds for large libraries. Show a "Sorting…" popup *before*
   // running the rebuild so the user sees feedback rather than a frozen modal.
+  if (pendingSearchRebuild) {
+    GUI.drawPopup(renderer, tr(STR_SEARCHING_BOOK));
+    if (SETTINGS.darkMode) {
+      renderer.invertScreen();
+      renderer.displayBuffer();
+      renderer.invertScreen();
+    }
+    rebuildSortedIndices();
+    pendingSearchRebuild = false;
+    pendingSortRebuild = false;  // that rebuild applied the current sort too
+    selectorIndex = 0;
+    lastRenderedPage = static_cast<size_t>(-1);
+    pageBufferStored = false;
+    frameHoldsPage = false;
+  }
+
   if (pendingSortRebuild) {
     GUI.drawPopup(renderer, tr(STR_SORTING));
     // drawPopup() has already pushed this frame. In light mode a second
@@ -872,15 +922,26 @@ void LibraryActivity::render(RenderLock&&) {
     // Fall through to the normal render path so the new sorted page is drawn.
   }
 
+  char searchLabel[NameFilter::MAX_QUERY_CHARS + 16];
+  if (!searchQuery.empty())
+    snprintf(searchLabel, sizeof(searchLabel), tr(STR_SEARCH_FILTER_FORMAT), searchQuery.c_str());
+  const char* headerSubtitle = searchQuery.empty() ? sortModeLabel(currentSort) : searchLabel;
+
   if (bookCount() == 0) {
     renderer.clearScreen();
     const auto& metrics = UITheme::getInstance().getMetrics();
     GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
-                   tr(STR_LIBRARY), sortModeLabel(currentSort), contextMenu.isOpen() ? nullptr : tr(STR_SORT));
+                   tr(STR_LIBRARY), headerSubtitle, contextMenu.isOpen() ? nullptr : tr(STR_SORT));
     // Say so, as the file browser does: an empty card, or every book finished
     // with Hide Finished Books on, should not look like a failed load.
+    char noMatches[NameFilter::MAX_QUERY_CHARS + 32];
+    const char* emptyMsg = tr(STR_NO_FILES_FOUND);
+    if (!searchQuery.empty()) {
+      snprintf(noMatches, sizeof(noMatches), tr(STR_SEARCH_NO_MATCHES), searchQuery.c_str());
+      emptyMsg = noMatches;
+    }
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding,
-                      metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing + 20, tr(STR_NO_FILES_FOUND));
+                      metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing + 20, emptyMsg);
     drawButtonHints();
     contextMenu.render(renderer);
     sortMenu.render(renderer);
@@ -976,10 +1037,15 @@ void LibraryActivity::drawButtonHints() {
   // options modal is open, btn1 shows Back to cancel; otherwise it's empty
   // because short-press Back goes home (long-press isn't yet bound to a label).
   // Sort menu open: Back closes, Confirm selects the field / flips its direction.
-  const auto labels = (contextMenu.isOpen() || sortMenu.isOpen())
-                          ? mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN))
-                          : mappedInput.mapLabels(tr(STR_HOME), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  // Left searches and Right sorts. The X4 Pro bar gets Search beside Back; its
+  // Sort stays on the Power key.
+  const bool modal = contextMenu.isOpen() || sortMenu.isOpen();
+  const char* backLabel = searchQuery.empty() ? tr(STR_HOME) : tr(STR_CLEAR_BUTTON);
+  const char* sortLabel = CrossPointSettings::FULL_TOUCH_UI ? "" : tr(STR_SORT);
+  const auto labels =
+      modal ? mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN))
+            : mappedInput.mapLabels(backLabel, bookCount() == 0 ? "" : tr(STR_OPEN), tr(STR_SEARCH), sortLabel);
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, /*allSlots=*/!modal);
   // Power short-press opens the sort menu; surface that as a sideways hint. Hidden while a
   // modal is open (the context menu suppresses Power-to-sort; the sort menu is already up).
   if (!contextMenu.isOpen() && !sortMenu.isOpen()) GUI.drawPowerButtonHint(renderer, tr(STR_SORT));
@@ -1172,8 +1238,12 @@ void LibraryActivity::renderPageFromScratch() {
   // Fast render — never blocks on cover generation. Missing covers stay as
   // placeholders; render() fills them in one at a time after pushing this page.
   renderer.clearScreen();
+  char searchLabel[NameFilter::MAX_QUERY_CHARS + 16];
+  if (!searchQuery.empty())
+    snprintf(searchLabel, sizeof(searchLabel), tr(STR_SEARCH_FILTER_FORMAT), searchQuery.c_str());
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, screenW, metrics.headerHeight}, tr(STR_LIBRARY),
-                 sortModeLabel(currentSort), contextMenu.isOpen() ? nullptr : tr(STR_SORT));
+                 searchQuery.empty() ? sortModeLabel(currentSort) : searchLabel,
+                 contextMenu.isOpen() ? nullptr : tr(STR_SORT));
   const uint32_t tTiles = millis();
   for (int i = 0; i < booksOnPage; ++i) {
     const uint32_t t0 = millis();
@@ -1627,11 +1697,27 @@ void LibraryActivity::loop() {
     return;
   }
   if (renameFlow.poll(*this, renderer, mappedInput)) return;
-  if (initialLoadPending) return;
+  if (initialLoadPending || pendingSearchRebuild) return;
+  if (swallowKeyRelease) {
+    if (!searchKeysHeld()) swallowKeyRelease = false;
+    return;
+  }
+  // Left (X3/X4), or the Search slot beside Back on the X4 Pro bar. Also offered
+  // on an empty result, to try another query.
+  if (!contextMenu.isOpen() && !sortMenu.isOpen() && mappedInput.wasReleased(MappedInputManager::Button::Left)) {
+    openSearchKeyboard();
+    return;
+  }
   if (bookCount() == 0) {
     // Nothing to select, but the screen must still be leavable: an empty card,
-    // or every book finished with Hide Finished Books on.
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) onGoHome();
+    // every book finished with Hide Finished Books on, or a search with no match.
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      if (!searchQuery.empty()) {
+        applySearch({});
+      } else {
+        onGoHome();
+      }
+    }
     return;
   }
 
@@ -1640,8 +1726,11 @@ void LibraryActivity::loop() {
 
   // Power short-press → sort menu. Suppressed while the book context menu is open
   // or a sort rebuild is pending.
+  // Front Right opens it too on the button boards (the X4 Pro bar has no Right slot here).
   if (!contextMenu.isOpen() && !pendingSortRebuild &&
-      sortMenu.checkTrigger(mappedInput, currentSort, ALL_SORT_OPTIONS, ALL_SORT_OPTIONS_COUNT)) {
+      (sortMenu.checkTrigger(mappedInput, currentSort, ALL_SORT_OPTIONS, ALL_SORT_OPTIONS_COUNT) ||
+       (mappedInput.wasReleased(MappedInputManager::Button::Right) &&
+        sortMenu.open(currentSort, ALL_SORT_OPTIONS, ALL_SORT_OPTIONS_COUNT)))) {
     pageBufferStored = false;  // Modal overlay invalidates the snapshot.
     requestUpdate();
     return;
@@ -1803,15 +1892,20 @@ void LibraryActivity::loop() {
     }
   }
 
-  // Short-press Back = return home.
+  // Short-press Back = leave search, else return home.
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    onGoHome();
+    if (!searchQuery.empty()) {
+      applySearch({});
+    } else {
+      onGoHome();
+    }
     return;
   }
 
   // Navigation: short press steps by one, long press (continuous) jumps a page.
   // ButtonNavigator handles wrap-around so going past end -> start and vice versa.
-  buttonNavigator.onNextRelease([this, total] {
+  // Side keys only: the front Left/Right are Search and Sort here.
+  buttonNavigator.onRelease({MappedInputManager::Button::Down}, [this, total] {
     const size_t prev = selectorIndex;
     selectorIndex = ButtonNavigator::nextIndex(static_cast<int>(selectorIndex), total);
     // Only force a full repaint if the page changed; otherwise reuse the snapshot.
@@ -1819,7 +1913,7 @@ void LibraryActivity::loop() {
     requestUpdate();
   });
 
-  buttonNavigator.onPreviousRelease([this, total] {
+  buttonNavigator.onRelease({MappedInputManager::Button::Up}, [this, total] {
     const size_t prev = selectorIndex;
     selectorIndex = ButtonNavigator::previousIndex(static_cast<int>(selectorIndex), total);
     if (selectorIndex / pageSize() != prev / pageSize()) pageBufferStored = false;
@@ -1835,15 +1929,61 @@ void LibraryActivity::loop() {
     return;
   }
 
-  buttonNavigator.onNextContinuous([this, total, pageItems] {
+  buttonNavigator.onContinuous({MappedInputManager::Button::Down}, [this, total, pageItems] {
     selectorIndex = ButtonNavigator::nextPageIndex(static_cast<int>(selectorIndex), total, pageItems);
     pageBufferStored = false;  // Page-jump always invalidates the snapshot.
     requestUpdate();
   });
 
-  buttonNavigator.onPreviousContinuous([this, total, pageItems] {
+  buttonNavigator.onContinuous({MappedInputManager::Button::Up}, [this, total, pageItems] {
     selectorIndex = ButtonNavigator::previousPageIndex(static_cast<int>(selectorIndex), total, pageItems);
     pageBufferStored = false;
     requestUpdate();
   });
+}
+
+bool LibraryActivity::searchKeysHeld() const {
+  return mappedInput.isPressed(MappedInputManager::Button::Back) ||
+         mappedInput.isPressed(MappedInputManager::Button::Confirm) ||
+         mappedInput.isPressed(MappedInputManager::Button::Left) ||
+         mappedInput.isPressed(MappedInputManager::Button::Right);
+}
+
+void LibraryActivity::openSearchKeyboard() {
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), searchQuery,
+                                                           NameFilter::MAX_QUERY_CHARS, InputType::Text);
+  if (!keyboard) {
+    LOG_ERR(MODULE, "OOM: search keyboard");
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
+    // The key that closed the keyboard (Back, Done on Confirm, or the X4 Pro
+    // bar's Done on Right) is still down: its release belongs to the keyboard.
+    swallowKeyRelease = searchKeysHeld();
+    // The keyboard painted over the page either way.
+    pageBufferStored = false;
+    frameHoldsPage = false;
+    lastRenderedPage = static_cast<size_t>(-1);
+    const auto* kb = result.isCancelled ? nullptr : std::get_if<KeyboardResult>(&result.data);
+    if (!kb) {
+      requestUpdate();
+      return;
+    }
+    // Submitting an empty query is the other way to leave search.
+    applySearch(NameFilter::trimmed(kb->text));
+  });
+}
+
+void LibraryActivity::applySearch(std::string query) {
+  if (query == searchQuery) {
+    requestUpdate();
+    return;
+  }
+  {
+    // searchQuery is read by the render task's rebuild.
+    RenderLock lock;
+    searchQuery = std::move(query);
+    pendingSearchRebuild = true;
+  }
+  requestUpdate();
 }

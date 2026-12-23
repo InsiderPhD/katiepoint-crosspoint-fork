@@ -42,7 +42,8 @@ class EpubReaderMenuActivity final : public Activity {
     DELETE_CACHE,
     BOOK_SETTINGS,
     GO_TO_PAGE,
-    STATUS_BAR
+    STATUS_BAR,
+    SEARCH
   };
 
   // syncProvider is the backend that would actually handle a Push/Pull for THIS

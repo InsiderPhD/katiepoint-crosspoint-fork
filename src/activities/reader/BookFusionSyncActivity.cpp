@@ -13,7 +13,6 @@
 #include <cmath>
 #include <cstring>
 
-#include "BookFusionBookmarkPush.h"
 #include "BookFusionSyncClient.h"
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
@@ -46,6 +45,16 @@ extern int pullBookFusionHighlights(const std::shared_ptr<Epub>& epub, uint32_t 
 extern bool anchorPulledBookFusionHighlights(GfxRenderer& renderer, const std::shared_ptr<Epub>& epub);
 
 namespace {
+// "Pulled N BookFusion bookmarks" line for the result card.
+void appendBookmarkPullLine(std::string& detail, const int pulled) {
+  if (pulled <= 0) return;
+  char buf[48];
+  snprintf(buf, sizeof(buf),
+           pulled == 1 ? tr(STR_BF_BOOKMARK_PULLED_DEVICE_ONE) : tr(STR_BF_BOOKMARKS_PULLED_DEVICE_FORMAT), pulled);
+  if (!detail.empty()) detail += '\n';
+  detail += buf;
+}
+
 // "N highlights pulled" / "N highlights removed" lines for the result card.
 void appendHighlightMirrorLines(std::string& detail, const int sent, const int pulled, const int removed) {
   char buf[48];
@@ -330,7 +339,6 @@ void BookFusionSyncActivity::performPush() {
   }
 
   const std::string epubPath = epub->getPath();
-  BookFusionBookmarkPush bookmarkPush;
   int hardcoverState = 0;  // see hardcoverPushState()
   char previousSyncAt[40] = {};
   {
@@ -340,7 +348,8 @@ void BookFusionSyncActivity::performPush() {
     RenderLock lock(*this);
     if (SETTINGS.bookfusionSyncHighlights) resolveBookFusionHighlightOffsets(renderer, epub);
     // Bookmarks likewise: the file is read and positions mapped before TLS.
-    bookmarkPush.prepare(epub);
+    bookmarkSync.prepare(epub);
+    bookmarkSync.preparePull(epub);
     hardcoverState = hardcoverPushState(epub);
     BookFusionBookIdStore::loadLastSyncAt(epubPath.c_str(), previousSyncAt, sizeof(previousSyncAt));
   }
@@ -416,8 +425,10 @@ void BookFusionSyncActivity::performPush() {
         highlightsPulled = pullBookFusionHighlights(epub, bookId, &highlightsRemoved, &remoteHighlights, nullptr);
       }
       // Bookmarks are separate from the reading position; they only share the connection.
-      bookmarkPush.push(bookId);
-      BookFusionSyncClient::countBookmarks(bookId, &remoteBookmarks);
+      // Pull first: it spots local ones BookFusion already has at the same place.
+      remoteBookmarks = bookmarkSync.pull(bookId);
+      const int bookmarksPushed = bookmarkSync.push(bookId);
+      if (remoteBookmarks >= 0) remoteBookmarks += bookmarksPushed;
       if (remoteHighlights < 0) BookFusionSyncClient::countHighlights(bookId, &remoteHighlights);
     }
     // Hardcover, when it is set up, gets the same progress from the stats
@@ -433,8 +444,8 @@ void BookFusionSyncActivity::performPush() {
   // Pulled highlights get their place in the text now that TLS has let go of
   // the framebuffer; the result draw below repaints the whole screen anyway.
   if (highlightsPulled > 0) anchorPulledBookFusionHighlights(renderer, epub);
-  bookmarkPush.commit();
-  fillLocalCard(localBfPos.percentage, bookmarkPush.localTotal(), previousSyncAt);
+  bookmarkSync.commit(epub);
+  fillLocalCard(localBfPos.percentage, bookmarkSync.localTotal(), previousSyncAt);
   if (result == BookFusionSyncClient::OK) {
     char syncedAt[40] = {};
     if (uploadedBfPos.updatedAt[0] != '\0') {
@@ -445,7 +456,7 @@ void BookFusionSyncActivity::performPush() {
     if (syncedAt[0] != '\0') {
       BookFusionBookIdStore::saveLastSyncAt(epubPath.c_str(), syncedAt, /*pushedByThisDevice=*/true);
     }
-    fillLocalCard(localBfPos.percentage, bookmarkPush.localTotal(), syncedAt);
+    fillLocalCard(localBfPos.percentage, bookmarkSync.localTotal(), syncedAt);
     // BookFusion's side now mirrors what was just uploaded.
     remoteCard.ahead = false;
     localCard.ahead = false;
@@ -454,7 +465,7 @@ void BookFusionSyncActivity::performPush() {
     remoteCard.percentage = localBfPos.percentage;
     remoteCard.chapter = localCard.chapter;
     remoteCard.countsLine =
-        countsText(remoteBookmarks >= 0 ? remoteBookmarks : bookmarkPush.syncedTotal(),
+        countsText(remoteBookmarks >= 0 ? remoteBookmarks : bookmarkSync.syncedTotal(),
                    remoteHighlights >= 0 ? remoteHighlights : countBookFusionHighlightsSynced(epub));
     {
       const std::string when = formatServerTimestamp(syncedAt);
@@ -489,9 +500,10 @@ void BookFusionSyncActivity::performPush() {
     } else {
       resultDetail.clear();
     }
+    appendBookmarkPullLine(resultDetail, bookmarkSync.pulledTotal());
     appendHighlightMirrorLines(resultDetail, 0, highlightsPulled, highlightsRemoved);
     LOG_INF("BFS", "Push done: %d new highlights, %d pulled, %d removed, %d bookmarks on BookFusion", highlightsPushed,
-            highlightsPulled, highlightsRemoved, bookmarkPush.syncedTotal());
+            highlightsPulled, highlightsRemoved, bookmarkSync.syncedTotal());
   } else {
     state = RESULT_FAILED;
     resultTitle = tr(STR_BF_PUSH_FAILED);
@@ -512,6 +524,9 @@ void BookFusionSyncActivity::performPull() {
     // getProgress() below is a blocking network call — power the panel down
     // after this paint so the charge pump isn't held powered through a timeout.
     powerDownAfterRender = true;
+    // Bookmark file read and positions mapped before TLS (see performPush).
+    bookmarkSync.prepare(epub);
+    bookmarkSync.preparePull(epub);
   }
   requestUpdateAndWait();
 
@@ -534,7 +549,9 @@ void BookFusionSyncActivity::performPull() {
       // Upload (performPush) or Sync highlights only.
       if (SETTINGS.bookfusionSyncHighlights && direction == Direction::PULL)
         highlightsPulled = pullBookFusionHighlights(epub, bookId, &highlightsRemoved, &remoteHighlights, nullptr);
-      BookFusionSyncClient::countBookmarks(bookId, &remoteBookmarks);
+      // One request either way, so ASK fetches the bookmarks for its counts too;
+      // they are only saved once the user picks Apply.
+      remoteBookmarks = bookmarkSync.pull(bookId);
       if (remoteHighlights < 0) BookFusionSyncClient::countHighlights(bookId, &remoteHighlights);
     }
   }
@@ -543,12 +560,9 @@ void BookFusionSyncActivity::performPull() {
   if (highlightsPulled > 0) anchorPulledBookFusionHighlights(renderer, epub);
   if (result == BookFusionSyncClient::NOT_FOUND && direction == Direction::ASK) {
     // Nothing on BookFusion yet: the only thing to offer is an upload.
-    BookFusionBookmarkPush bookmarks;
-    bookmarks.prepare(epub);
     BookFusionPosition localBfPos;
     const bool haveLocal = makeBookFusionPosition(epub, currentSpineIndex, currentPage, totalPages, localBfPos);
-    fillLocalCard(haveLocal ? localBfPos.percentage : 0.0f, bookmarks.localTotal(), "");
-    bookmarks.commit();
+    fillLocalCard(haveLocal ? localBfPos.percentage : 0.0f, bookmarkSync.localTotal(), "");
     resultTitle = tr(STR_NO_REMOTE_MSG);
     resultDetail.clear();
     canApplyRemote = false;
@@ -634,16 +648,14 @@ void BookFusionSyncActivity::performPull() {
   }
 
   {
-    // Counts only: nothing is pushed on a pull.
-    BookFusionBookmarkPush bookmarks;
-    bookmarks.prepare(epub);
+    // Nothing is pushed on a pull. Like the highlights, ASK waits for Apply.
+    if (direction == Direction::PULL) bookmarkSync.commit(epub);
     remoteCard.countsLine =
-        countsText(remoteBookmarks >= 0 ? remoteBookmarks : bookmarks.syncedTotal(),
+        countsText(remoteBookmarks >= 0 ? remoteBookmarks : bookmarkSync.syncedTotal(),
                    remoteHighlights >= 0 ? remoteHighlights : countBookFusionHighlightsSynced(epub));
     BookFusionPosition localBfPos;
     const bool haveLocal = makeBookFusionPosition(epub, currentSpineIndex, currentPage, totalPages, localBfPos);
-    fillLocalCard(haveLocal ? localBfPos.percentage : 0.0f, bookmarks.localTotal(), lastSyncAt);
-    bookmarks.commit();
+    fillLocalCard(haveLocal ? localBfPos.percentage : 0.0f, bookmarkSync.localTotal(), lastSyncAt);
   }
   const long remoteTenths = displayedTenths(remoteCard.percentage);
   const long localTenths = displayedTenths(localCard.percentage);
@@ -651,6 +663,7 @@ void BookFusionSyncActivity::performPull() {
   localCard.ahead = localTenths > remoteTenths;
 
   resultDetail.clear();
+  appendBookmarkPullLine(resultDetail, bookmarkSync.pulledTotal());
   appendHighlightMirrorLines(resultDetail, 0, highlightsPulled, highlightsRemoved);
   if (direction == Direction::ASK) {
     resultTitle = tr(STR_PROGRESS_FOUND);
@@ -707,12 +720,9 @@ void BookFusionSyncActivity::performHighlightSync() {
     remoteCard.countsLine = countsText(remoteBookmarks, remoteHighlights);
   }
   if (localCard.shown) {
-    BookFusionBookmarkPush bookmarks;
-    bookmarks.prepare(epub);
     char lastSyncAt[40] = {};
     BookFusionBookIdStore::loadLastSyncAt(epub->getPath().c_str(), lastSyncAt, sizeof(lastSyncAt));
-    fillLocalCard(localCard.percentage, bookmarks.localTotal(), lastSyncAt);
-    bookmarks.commit();
+    fillLocalCard(localCard.percentage, bookmarkSync.localTotal(), lastSyncAt);
   }
   resultDetail.clear();
   appendHighlightMirrorLines(resultDetail, sent, pulled, removed);
@@ -731,11 +741,16 @@ void BookFusionSyncActivity::performHighlightSync() {
   requestUpdate();
 }
 
-// ASK's Apply row. The chooser's fetch left the highlights alone; this is the
-// user pulling, so BookFusion's highlights come down (and the clips deleted here
-// go) exactly as on a Pull, before the reader takes the position. Nothing of
-// ours is uploaded.
+// ASK's Apply row. The chooser's fetch changed nothing here; this is the user
+// pulling, so the bookmarks it fetched are saved and BookFusion's highlights
+// come down (and the clips deleted here go) exactly as on a Pull, before the
+// reader takes the position. Nothing of ours is uploaded.
 void BookFusionSyncActivity::applyRemoteAfterHighlightSync() {
+  {
+    RenderLock lock(*this);
+    bookmarkSync.commit(epub);
+  }
+  LOG_INF("BFS", "Apply: %d bookmarks pulled", bookmarkSync.pulledTotal());
   if (SETTINGS.bookfusionSyncHighlights) {
     {
       RenderLock lock(*this);

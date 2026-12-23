@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 
+#include "BookFusionBookmarkSync.h"
 #include "BookFusionSyncClient.h"
 #include "activities/Activity.h"
 
@@ -111,6 +112,9 @@ class BookFusionSyncActivity final : public Activity {
   BookFusionPosition fetchedRemote;
   bool fetchedRemoteIsOurs = false;
   bool baselinePending = false;
+  // ASK also holds the bookmarks fetched with that position (at most ~2.5KB)
+  // until Apply saves them, which then needs no request of its own.
+  BookFusionBookmarkSync bookmarkSync;
 
   // For PULL: where to send the reader.
   int resolvedSpineIndex = 0;
@@ -127,8 +131,8 @@ class BookFusionSyncActivity final : public Activity {
   // Highlights only: ours go up, BookFusion's come down, deletions both ways.
   // Neither side's reading position is touched.
   void performHighlightSync();
-  // ASK's Apply: pull the highlights (Sync Highlights on), then apply the
-  // fetched position and finish.
+  // ASK's Apply: save the fetched bookmarks, pull the highlights (Sync
+  // Highlights on), then apply the fetched position and finish.
   void applyRemoteAfterHighlightSync();
   void savePullBaseline();
   void finishCancelled();

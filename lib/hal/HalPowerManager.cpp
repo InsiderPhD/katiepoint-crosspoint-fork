@@ -161,6 +161,18 @@ void HalPowerManager::begin() {
   // Board charger setup (Picco SGM41562: stock charge voltage and limits, from
   // upstream CrossPoint); a no-op on boards without a configurable charger.
   if (BatteryMonitor::configureCharger()) LOG_INF("PWR", "Charger configured");
+  {  // TEMP DIAG: charger registers + battery state
+    char line[96];
+    int n = 0;
+    for (uint8_t r = 0; r <= 0x0D; ++r) {
+      uint8_t v = 0;
+      const bool ok = BatteryMonitor::readChargerRegister(r, v);
+      n += snprintf(line + n, sizeof(line) - n, ok ? "%02X " : "-- ", v);
+    }
+    static const BatteryMonitor diagBattery;
+    LOG_INF("DIAG", "charger regs 00..0D: %s", line);
+    LOG_INF("DIAG", "battery %u mV, charging=%d", diagBattery.readMillivolts(), diagBattery.isCharging() ? 1 : 0);
+  }
 }
 
 void HalPowerManager::setPowerSaving(bool enabled) {

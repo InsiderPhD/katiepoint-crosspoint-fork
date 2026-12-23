@@ -96,22 +96,26 @@ class HalDisplay {
   // the owed scrub instead.
   void setFastScrubSuspended(bool suspended) { _fastScrubSuspended = suspended; }
 
-  // --- EEGO A4 (UC8279C) ---
-  // These only reach the EEGO A4's driver. Other S3 panels' drivers also act on setReaderRefresh(),
-  // and would switch to a text waveform this firmware's readers do not drive.
+  // --- One-pass book pages (EEGO A4, Picco, X4 Pro) ---
+  // The X4C shares the X4 Pro's drivers and would work the same way; it is left out until it is
+  // asked for and tried on the device.
 
   // True when the panel takes a page's B/W base and its greys in one refresh: displayGrayscaleBase()
-  // then only hands the base over, and displayGrayBuffer() paints both.
+  // then only hands the base over, and displayGrayBuffer() paints both. The Picco and the X4 Pro
+  // offer it only between setReaderRefresh(true) and (false).
   bool combinesGrayscaleBase() const {
-    return FREEINK_DEVICE_EEGO_A4 && BoardConfig::isEegoA4() && grayscaleCapabilities().base == GrayscaleBase::Combined;
+    return (BoardConfig::isEegoA4() || BoardConfig::isPicco() || BoardConfig::isX4Pro()) &&
+           grayscaleCapabilities().base == GrayscaleBase::Combined;
   }
-  // A book page is being painted: black that stays black is driven again instead of held, so text
-  // does not lighten from page to page.
+  // A book page is being painted. EEGO A4: black that stays black is driven again instead of held,
+  // so text does not lighten from page to page. Picco and X4 Pro: also selects the one-pass refresh.
   void setReaderRefresh([[maybe_unused]] bool reading) {
-#if FREEINK_DEVICE_EEGO_A4
+#if FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_PICCO || FREEINK_DEVICE_X4PRO
     einkDisplay.setReaderRefresh(reading);
 #endif
   }
+
+  // --- EEGO A4 (UC8279C) ---
   // Keep both grey levels of an overlay pass (pictures); text alone gets one, in one refresh.
   void setOverlayFullTone([[maybe_unused]] bool fullTone) {
 #if FREEINK_DEVICE_EEGO_A4
@@ -191,6 +195,11 @@ class HalDisplay {
   // Measured L* x10 per level (0 = white .. 15 = darkest) of a clean 16-level
   // draw on this panel, or nullptr when the driver has none.
   const int16_t* gray16LevelLstar() const { return einkDisplay.gray16LevelLstar(); }
+  // The same for the text turn (beginGray16Text), which the X4 Pro draws with other doses.
+  const int16_t* gray16TextLevelLstar() const { return einkDisplay.gray16TextLevelLstar(); }
+  // The text turn's levels as a picture shows them: more of the panel is driven at once, which the X4 Pro prints
+  // darker.
+  const int16_t* gray16TextPictureLstar() const { return einkDisplay.gray16TextPictureLstar(); }
   // 16-level text: the levels its base draws black, and the deep level pulled
   // back inside the turn (-1: none). Both follow the driver's paths.
   uint16_t gray16DeepLevels() const { return einkDisplay.gray16DeepLevels(); }
@@ -219,6 +228,13 @@ class HalDisplay {
   }
   // Calibration: paths[l] = {black dose index 0..3, white dose index 0..3, deep 0/1}.
   bool setGray16Levels(const uint8_t (*paths)[3]) { return einkDisplay.setGray16Levels(paths); }
+  // Calibration: one refresh with the caller's own waveform tables (Gray16Lab).
+  bool displayLabFrame(const uint8_t* bw, const uint8_t* red, const uint8_t* tables, const uint8_t* registers,
+                       size_t registersLen, bool hold) {
+    const bool ok = einkDisplay.displayLabFrame(bw, red, tables, registers, registersLen, hold);
+    if (ok) _lastRefreshMs = millis();
+    return ok;
+  }
 
   // Two-pass 16-level planes (UC8253 X3, freeink-sdk PR #220): a B/W base (the
   // cross-dissolve on FAST, the single bipolar scrub on HALF), pass 1 and pass 2

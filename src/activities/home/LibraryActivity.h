@@ -208,6 +208,21 @@ class LibraryActivity final : public Activity {
   // A cancelled first scan leaves no index to show: go Home from loop().
   std::atomic<bool> exitRequested{false};
 
+  // Search filter (Left, or the X4 Pro bar's Search slot): only books whose
+  // title or author contains it are listed. Index mode matches the indexed
+  // title and author; the path list matches the file name and, once an Author
+  // sort has filled the cache, the author. Applied by rebuildView() /
+  // rebuildSortedIndices(), so every sort keeps it. Back clears it.
+  std::string searchQuery;
+  // Set by the keyboard result; render() shows "Searching" and refilters.
+  bool pendingSearchRebuild = false;
+  // The keyboard closes on a key press; that key's release stays with it.
+  bool swallowKeyRelease = false;
+  bool searchKeysHeld() const;
+  void openSearchKeyboard();
+  // New query (empty clears it): refilter on the render task.
+  void applySearch(std::string query);
+
   // Load the book list from whichever backing store is usable.
   void loadLibrary();
   // Validate (and if needed rebuild, with progress + cancel) the CLX1 index,

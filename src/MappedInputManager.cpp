@@ -645,6 +645,20 @@ bool MappedInputManager::wasTouchDownPoint(int& lx, int& ly) const {
   return true;
 }
 
+bool MappedInputManager::wasTouchLandedPoint(int& lx, int& ly, bool& overlapping) const {
+  if (gpio.isHomeKeyDown() || gpio.wasHomeKeyTapped() || gpio.wasHomeKeyLongPressed()) {
+    return false;
+  }
+  float nx, ny;
+  if (!gpio.wasTouchLandedAt(nx, ny, overlapping)) {
+    return false;
+  }
+  const LogicalTouchPoint p = toLogicalPoint(nx, ny);
+  lx = p.x;
+  ly = p.y;
+  return true;
+}
+
 bool MappedInputManager::wasPressFeedbackPoint(int& lx, int& ly) const {
   if (!pressFeedbackEvent) {
     return false;

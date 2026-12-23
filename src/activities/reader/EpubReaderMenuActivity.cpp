@@ -83,6 +83,7 @@ std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildMenuI
   if (hasPageList) {
     add(MenuAction::GO_TO_PAGE, StrId::STR_GO_TO_PAGE);
   }
+  add(MenuAction::SEARCH, StrId::STR_SEARCH_BOOK);
   add(MenuAction::BOOKMARKS, StrId::STR_BOOKMARKS);
   add(MenuAction::ADD_BOOKMARK, StrId::STR_CREATE_BOOKMARK);
   add(MenuAction::SAVE_CLIPPING, StrId::STR_SAVE_CLIPPING);

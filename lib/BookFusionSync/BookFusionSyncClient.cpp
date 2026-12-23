@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "BookFusionBookmarkListParser.h"
 #include "BookFusionTokenStore.h"
 #include "StreamingJsonParser.h"
 
@@ -475,6 +476,27 @@ class BookFusionHighlightListStream final : public Stream {
   bool endSeen_ = false;
   int count_ = 0;
   size_t bytesRead_ = 0;
+};
+
+// Feeds a bookmark list response to its parser as the body arrives.
+class BookFusionBookmarkListStream final : public Stream {
+ public:
+  BookFusionBookmarkListStream(BookFusionBookmarkListParser::Callback callback, void* ctx) : parser_(callback, ctx) {}
+
+  size_t write(uint8_t byte) override { return write(&byte, 1); }
+  size_t write(const uint8_t* buffer, size_t size) override {
+    parser_.feed(reinterpret_cast<const char*>(buffer), size);
+    return size;
+  }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  void flush() override {}
+
+  const BookFusionBookmarkListParser& parser() const { return parser_; }
+
+ private:
+  BookFusionBookmarkListParser parser_;
 };
 
 class BookFusionSearchJsonStream final : public Stream {
@@ -1355,6 +1377,38 @@ BookFusionSyncClient::Error BookFusionSyncClient::countBookmarks(const uint32_t 
   if (httpCode != 200) return SERVER_ERROR;
   // A paged list reports the full size in Total-Count; trust the larger.
   *outCount = totalHeader > counter.count() ? totalHeader : counter.count();
+  return OK;
+}
+
+BookFusionSyncClient::Error BookFusionSyncClient::listBookmarks(
+    const uint32_t bookId, void (*onBookmark)(void* ctx, const BookFusionRemoteBookmark& b), void* ctx, int* outCount) {
+  if (!BF_TOKEN_STORE.hasToken()) return NO_TOKEN;
+  if (onBookmark == nullptr) return JSON_ERROR;
+
+  char url[128];
+  snprintf(url, sizeof(url), "%s/api/v2/library/books/%lu/bookmarks", BASE_URL, (unsigned long)bookId);
+
+  // ~700 bytes (one record + the token buffer): past the stack budget. Freed on return.
+  auto stream = makeUniqueNoThrow<BookFusionBookmarkListStream>(onBookmark, ctx);
+  if (!stream) {
+    LOG_ERR("BFS", "listBookmarks: stream alloc failed");
+    return NETWORK_ERROR;
+  }
+  int totalHeader = 0;
+  const int httpCode = performRequest(url, "GET", nullptr, nullptr, nullptr, stream.get(), &totalHeader, true);
+  const int listed = stream->parser().count();
+  LOG_INF("BFS", "listBookmarks book=%lu response: %d (%d listed, Total-Count %d)", (unsigned long)bookId, httpCode,
+          listed, totalHeader);
+
+  if (httpCode < 0) return NETWORK_ERROR;
+  if (httpCode == 401) return AUTH_FAILED;
+  if (httpCode == 404) return NOT_FOUND;
+  if (httpCode != 200) return SERVER_ERROR;
+  if (!stream->parser().ok()) {
+    LOG_ERR("BFS", "listBookmarks streaming JSON parse error");
+    return JSON_ERROR;
+  }
+  if (outCount) *outCount = totalHeader > listed ? totalHeader : listed;
   return OK;
 }
 

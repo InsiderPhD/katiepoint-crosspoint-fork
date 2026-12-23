@@ -19,6 +19,11 @@ int SortMenu::optionIndexOf(SortMode m) const {
 bool SortMenu::checkTrigger(const MappedInputManager& input, SortMode current, const SortOption* options, int count) {
   if (showing_) return false;
   if (!input.wasReleased(MappedInputManager::Button::Power)) return false;
+  return open(current, options, count);
+}
+
+bool SortMenu::open(SortMode current, const SortOption* options, int count) {
+  if (showing_) return false;
   if (!options || count <= 0) return false;
 
   showing_ = true;

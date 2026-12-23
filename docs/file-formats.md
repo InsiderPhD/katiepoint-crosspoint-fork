@@ -926,6 +926,12 @@ pull does not bring the clip back. A torn trailing record is ignored; the file i
 once every entry has been deleted on BookFusion (a 404 counts). Moved and removed together
 with the `.deleted` journal.
 
+## Deleted BookFusion bookmarks: `/.crosspoint/bookmarks/<book>.json.bfdeleted`
+
+BookFusion bookmark ids (raw little-endian `uint32`, back-to-back) of synced bookmarks
+deleted on this device. BookFusion keeps its copy, so a pull skips these ids instead of
+bringing the bookmark back. A torn trailing record is ignored. Moved with the book.
+
 ## Sleep themes: `/sleep-themes/<name>/`
 
 Written by the browser compiler on the web UI's Sleep Themes page

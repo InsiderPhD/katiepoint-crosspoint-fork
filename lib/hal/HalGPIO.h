@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <InputManager.h>
 
+#include "TouchLandingTracker.h"
+
 // Display SPI pins (custom pins for XteinkX4, not hardware SPI defaults)
 #define EPD_SCLK 8   // SPI Clock
 #define EPD_MOSI 10  // SPI MOSI (Master Out Slave In)
@@ -41,6 +43,12 @@
 class HalGPIO {
 #if CROSSPOINT_EMULATED == 0
   InputManager inputMgr;
+#if FREEINK_CAP_TOUCH
+  TouchLandingTracker touchLandings;
+  TouchLandingTracker::Landing touchLanding = {};
+  bool touchLanded = false;
+  void updateTouchLanding();
+#endif
 #endif
 
   // Virtual button overlay (Bluetooth HID injection). Bit N mirrors button index N.
@@ -220,6 +228,15 @@ class HalGPIO {
   // Press edge: true on the frame a contact begins, with its touch-down point.
   // The same contact still reports wasTouchTap() on lift if it stays in slop.
   bool wasTouchPressedAt(float& nx, float& ny) const;
+
+  // A finger landed, for typing: unlike wasTouchPressedAt() it also reports one
+  // that lands while another is down (overlapping: it has no tap or long press),
+  // and waits a moment for the position to settle (TouchLandingTracker). Boards
+  // that do not track fingers report the plain press edge.
+  bool wasTouchLandedAt(float& nx, float& ny, bool& overlapping) const;
+
+  // True while any finger is on the glass, on the same controllers.
+  bool hasTouchContacts() const;
 
   // A completed swipe. Start and end are both reported so the caller can decide
   // direction and whether it began in an edge region.

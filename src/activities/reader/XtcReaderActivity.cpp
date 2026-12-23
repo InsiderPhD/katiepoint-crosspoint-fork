@@ -638,7 +638,8 @@ void XtcReaderActivity::renderPage() {
     return;
   }
 
-  const ReaderUtils::ReaderRefreshScope readerRefresh;
+  // 2-bit pages have two greys, which the one-pass text refresh cannot show.
+  const ReaderUtils::ReaderRefreshScope readerRefresh(/*onePassText=*/false);
 
   // Clear screen first
   renderer.clearScreen();

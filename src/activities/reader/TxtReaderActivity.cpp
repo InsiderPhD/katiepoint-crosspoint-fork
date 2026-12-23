@@ -462,7 +462,7 @@ void TxtReaderActivity::renderPage() {
   renderLines();
   renderStatusBar();
 
-  const ReaderUtils::ReaderRefreshScope readerRefresh;
+  const ReaderUtils::ReaderRefreshScope readerRefresh(/*onePassText=*/SETTINGS.textAntiAliasing);
   if (SETTINGS.darkMode) renderer.invertScreen();
 
   // Skip anti-aliasing in dark mode (AA LUT was computed for black-on-white)

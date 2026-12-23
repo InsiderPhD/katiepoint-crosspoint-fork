@@ -7,14 +7,15 @@
 #include <utility>
 
 #include "../Activity.h"
+#include "components/themes/BaseTheme.h"
 #include "util/ButtonNavigator.h"
 
-struct KeyDef {
-  char primary;
-  char secondary;
-};
-
-enum class SpecialKeyType { Shift, Mode, Space, Del, Ok };
+// FREEINK_CAP_TOUCH as a constant, for choices both kinds of board compile.
+#if FREEINK_CAP_TOUCH
+inline constexpr bool KEYBOARD_HAS_TOUCH = true;
+#else
+inline constexpr bool KEYBOARD_HAS_TOUCH = false;
+#endif
 
 enum class InputType { Text, Password, Url };
 
@@ -56,10 +57,19 @@ class KeyboardEntryActivity : public Activity {
 
   ButtonNavigator buttonNavigator;
 
+  // Letters is the opening layer; "123" reaches the two symbol pages, and
+  // Snippets is the URL fields' panel of ready-made address parts.
+  enum class Layer : uint8_t { Letters, Symbols, MoreSymbols, Snippets };
+  // Once drops back to Off after one character; a second press of Shift locks it.
+  enum class ShiftState : uint8_t { Off, Once, Locked };
+
   int selectedRow = 0;
   int selectedCol = 0;
-  int shiftState = 0;
-  bool symMode = false;
+  Layer layer = Layer::Letters;
+  ShiftState shiftState = ShiftState::Off;
+  // False only on a touch board nobody has touched yet: there is no button
+  // focus to show until a key is pressed or a swipe moves it.
+  bool selectionVisible = true;
   bool confirmHeld = false;
   bool confirmLongHandled = false;
 
@@ -75,7 +85,7 @@ class KeyboardEntryActivity : public Activity {
   size_t savedCursorPos = 0;
   size_t rightStartCursorPos = 0;
 
-  bool urlMode = false;
+  static constexpr int URL_SNIPPET_COLS = 3;
   static constexpr int URL_SNIPPET_COUNT = 9;
   static constexpr const char* const urlSnippets[URL_SNIPPET_COUNT] = {
       "https://", "www.", ".com", "http://", "192.168.", ".org", "/opds", ":8080", ".net"};
@@ -90,196 +100,90 @@ class KeyboardEntryActivity : public Activity {
   static constexpr uint16_t LONG_PRESS_MS = 500;
   static constexpr uint16_t DEL_LONG_PRESS_MS = 1500;
 
-  static constexpr int COLS = 10;
-  static constexpr int ABC_ROWS = 4;
-  static constexpr int SYM_ROWS = 4;
-  static constexpr int BOTTOM_KEY_COUNT = 5;
+  // Every row divides the panel into this many units, which fits ten letter
+  // keys (6), the half-key indent of a nine-key row (3) and three snippets (20).
+  static constexpr int ROW_UNITS = 60;
+  static constexpr int CHAR_UNITS = 6;
+  static constexpr int EDGE_KEY_UNITS = 9;  // Shift and Del, either side of the last character row
 
-  static constexpr KeyDef abcLayout[ABC_ROWS][COLS] = {
-      {{'1', '!'},
-       {'2', '@'},
-       {'3', '#'},
-       {'4', '$'},
-       {'5', '%'},
-       {'6', '^'},
-       {'7', '&'},
-       {'8', '*'},
-       {'9', '('},
-       {'0', ')'}},
-      {{'q', 'Q'},
-       {'w', 'W'},
-       {'e', 'E'},
-       {'r', 'R'},
-       {'t', 'T'},
-       {'y', 'Y'},
-       {'u', 'U'},
-       {'i', 'I'},
-       {'o', 'O'},
-       {'p', 'P'}},
-      {{'a', 'A'},
-       {'s', 'S'},
-       {'d', 'D'},
-       {'f', 'F'},
-       {'g', 'G'},
-       {'h', 'H'},
-       {'j', 'J'},
-       {'k', 'K'},
-       {'l', 'L'},
-       {'-', '_'}},
-      {{'z', 'Z'},
-       {'x', 'X'},
-       {'c', 'C'},
-       {'v', 'V'},
-       {'b', 'B'},
-       {'n', 'N'},
-       {'m', 'M'},
-       {'=', '+'},
-       {'.', '>'},
-       {',', '<'}},
+  struct Key {
+    KeyboardKeyType type = KeyboardKeyType::Normal;
+    char ch = '\0';               // the character a Normal key types
+    const char* label = nullptr;  // text of a key that is not a single character
+    uint8_t units = CHAR_UNITS;
   };
 
-  static constexpr KeyDef urlLayout[ABC_ROWS][COLS] = {
-      {{'1', '!'},
-       {'2', '@'},
-       {'3', '#'},
-       {'4', '$'},
-       {'5', '%'},
-       {'6', '^'},
-       {'7', '&'},
-       {'8', '*'},
-       {'9', '('},
-       {'0', ')'}},
-      {{'q', 'Q'},
-       {'w', 'W'},
-       {'e', 'E'},
-       {'r', 'R'},
-       {'t', 'T'},
-       {'y', 'Y'},
-       {'u', 'U'},
-       {'i', 'I'},
-       {'o', 'O'},
-       {'p', 'P'}},
-      {{'a', 'A'},
-       {'s', 'S'},
-       {'d', 'D'},
-       {'f', 'F'},
-       {'g', 'G'},
-       {'h', 'H'},
-       {'j', 'J'},
-       {'k', 'K'},
-       {'l', 'L'},
-       {'-', '_'}},
-      {{'z', 'Z'},
-       {'x', 'X'},
-       {'c', 'C'},
-       {'v', 'V'},
-       {'b', 'B'},
-       {'n', 'N'},
-       {'m', 'M'},
-       {':', '+'},
-       {'.', '>'},
-       {'/', '<'}},
-  };
-
-  static constexpr KeyDef symLayout[SYM_ROWS][COLS] = {
-      {{'1', '\0'},
-       {'2', '\0'},
-       {'3', '\0'},
-       {'4', '\0'},
-       {'5', '\0'},
-       {'6', '\0'},
-       {'7', '\0'},
-       {'8', '\0'},
-       {'9', '\0'},
-       {'0', '\0'}},
-      {{'!', '\0'},
-       {'@', '\0'},
-       {'#', '\0'},
-       {'$', '\0'},
-       {'%', '\0'},
-       {'^', '\0'},
-       {'&', '\0'},
-       {'*', '\0'},
-       {'(', '\0'},
-       {')', '\0'}},
-      {{'-', '\0'},
-       {'_', '\0'},
-       {'=', '\0'},
-       {'+', '\0'},
-       {'[', '\0'},
-       {']', '\0'},
-       {'{', '\0'},
-       {'}', '\0'},
-       {';', '\0'},
-       {':', '\0'}},
-      {{'\'', '\0'},
-       {'"', '\0'},
-       {'/', '\0'},
-       {'\\', '\0'},
-       {'|', '\0'},
-       {'?', '\0'},
-       {'.', '\0'},
-       {',', '\0'},
-       {'~', '\0'},
-       {'`', '\0'}},
-  };
-
-  static const char* const shiftString[2];
-
-  // Geometry of the drawn key grid. Factored out of render() so touch
-  // hit-testing resolves against exactly the rectangles that were drawn rather
-  // than a second copy of the layout arithmetic.
+  // The panel as drawn. Touch hit-testing resolves against the same
+  // rectangles, so there is no second copy of the layout arithmetic.
   struct KeyGrid {
-    int startY;
-    int keyWidth;
+    Rect panel;
     int keyHeight;
-    int keySpacing;
-    int contentLeftMargin;
-    int contentRows;
-    int contentCols;
-    int bottomRowY;
-    int bottomLeftMargin;
-    int bottomKeyWidth;
-    int bottomKeyHeight;
-    int bottomKeySpacing;
+    int rows;
   };
-  KeyGrid computeKeyGrid(int keyboardStartY) const;
+
+  KeyGrid computeKeyGrid() const;
+  int rowCount() const;
+  int keyCount(int row) const;
+  Key keyAt(int row, int col) const;
+  Rect keyRect(const KeyGrid& grid, int row, int col) const;
+  // Number keys above the letters. Touch boards reach digits through "123" and
+  // get bigger keys for it; with buttons every extra layer costs several presses.
+  bool hasNumberRow() const;
+  // Touch: Done sits beside Back in the bottom bar. Themes and modes without a
+  // bar keep it on the keyboard.
+  bool doneInBar() const;
+  // The characters of a row, without its Shift/Del or any bottom-row key.
+  const char* rowChars(int row) const;
+  bool isBottomRow(const int row) const { return row == rowCount() - 1; }
+  void setLayer(Layer next);
+  void moveRow(int delta);
+  void moveCol(int delta);
+  void drawKeys(const KeyGrid& grid) const;
 
 #if FREEINK_CAP_TOUCH
-  // Top of the key grid as last drawn. Cached rather than recomputed because in
-  // a non bottom-aligned theme it depends on the wrapped input field height,
-  // which only render() measures. One aligned int: written by the render task,
-  // read by the input task, so it cannot tear.
-  int renderedKeyboardStartY = 0;
-
   // Keys fire on touch-down (the panel's ~630 ms refresh is the floor, so the
   // finger's dwell on the glass was pure added latency). The contact's lift
   // still reports a tap, which must then be ignored: this marks that contact.
   bool touchDownFired = false;
-  // The down press typed a character that a long press may swap for the key's
-  // alternative, as a held Confirm does.
-  bool touchDownTypedChar = false;
+  // Character the down press typed, which holding the key may swap for an
+  // accent or its other case. '\0' when it typed none.
+  char touchDownChar = '\0';
+  // Done was pressed while another finger was down, so no tap will follow: it
+  // runs once the glass is clear.
+  bool donePending = false;
 
-  // Logical-frame tap point -> key cell. False when the point misses the grid.
+  // The accented forms offered above the panel after a letter is held (UTF-8,
+  // one character per key), or nullptr. Points into a flash table. Picking one
+  // replaces the letter the hold typed.
+  const char* accents = nullptr;
+
+  Rect accentRect(const KeyGrid& grid, int index, int count) const;
+  void drawAccents(const KeyGrid& grid) const;
+  // Types the accent at (lx, ly) if the row is open there.
+  bool pressAccentAt(int lx, int ly);
+
+  // Logical-frame tap point -> key cell. False when the point misses the panel.
   bool hitTestKey(int lx, int ly, int& row, int& col) const;
+  // The same, but a touch between letters goes to the one the text makes likely.
+  bool likelyKey(int lx, int ly, int& row, int& col) const;
 
   // Dispatches screen taps and long presses onto keys. Returns false when the
-  // activity finished (Ok pressed) and loop() must not touch state again.
+  // activity finished (Done pressed) and loop() must not touch state again.
   bool handleTouchInput();
 
   // Presses the key at (row, col) as a touch: selects it and runs it. Returns
-  // false when that finished the activity (Ok).
+  // false when that finished the activity (Done).
   bool pressTouchedKey(int row, int col);
 #endif
 
-  int getContentRowCount() const;
-  int getContentColCount() const;
-  int getTotalRowCount() const;
-  bool isBottomRow(int row) const;
-  char getSelectedChar() const;
-  char getAlternativeChar() const;
+  // What holding a character key types instead, or '\0'.
+  char alternativeFor(char c) const;
   bool handleKeyPress();
-  bool insertChar(char c);
-  void insertString(const std::string& str);
-  void mapColContentBottom(int& col, bool goingUp) const;
+  // False when the text is already at maxLength.
+  bool insertText(const char* str, size_t length);
+  bool insertChar(const char c) { return insertText(&c, 1); }
+  void eraseBeforeCursor();
+  // Byte offsets of the neighbouring characters, never inside a UTF-8 sequence.
+  size_t previousCharStart(size_t pos) const;
+  size_t nextCharStart(size_t pos) const;
 };

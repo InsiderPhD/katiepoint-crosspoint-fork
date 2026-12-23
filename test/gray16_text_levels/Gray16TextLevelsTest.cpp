@@ -242,9 +242,32 @@ void testTopBitsStrokeInksEvenly() {
   PASS();
 }
 
+// The X4 Pro's UC8179 (freeink-sdk lut/Uc8179Gray16TextLuts.h: kLevelTenths, kBlackBaseLevels). Its deep levels
+// are the darkest eight, so every coverage takes the nearest tone and the base follows from the level.
+void testX4ProTableUsesEveryLevel() {
+  constexpr float lstar[16] = {70.0f, 67.2f, 65.4f, 63.0f, 58.4f, 55.5f, 51.0f, 47.1f,
+                               44.4f, 41.9f, 39.0f, 36.9f, 34.1f, 31.7f, 28.3f, 22.4f};
+  constexpr uint16_t deep = 0xFF00;
+  ASSERT_TRUE(gray16::deepLevelsAreDarkest(deep));
+  ASSERT_TRUE(!gray16::deepLevelsAreDarkest(kDeep));
+  uint8_t levels[256];
+  gray16::textCoverageLevels8(levels, lstar, deep);
+  ASSERT_TRUE(levels[0] == 0 && levels[255] == 15 && levels[192] == 15);
+  uint16_t used = 0;
+  for (int c = 0; c < 256; c++) {
+    used |= static_cast<uint16_t>(1u << levels[c]);
+    if (c > 0) ASSERT_TRUE(levels[c] >= levels[c - 1]);
+    const float target = gray16::textTone(c / 255.0f, lstar[0], lstar[15]);
+    ASSERT_TRUE(std::fabs(lstar[levels[c]] - target) < 3.0f);  // half the widest gap
+  }
+  ASSERT_TRUE(used == 0xFFFF);
+  PASS();
+}
+
 }  // namespace
 
 int main() {
+  testX4ProTableUsesEveryLevel();
   testInkIsProportionalToCoverage();
   testPiccoTableIsPinned();
   testTwoBitTonesKeepTheirLevels();

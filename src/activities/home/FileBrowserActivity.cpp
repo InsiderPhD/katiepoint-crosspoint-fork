@@ -5,11 +5,14 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <Logging.h>
+#include <Memory.h>
 #include <Xtc.h>
 
 #include <algorithm>
 
 #include "../util/ConfirmationActivity.h"
+#include "../util/KeyboardEntryActivity.h"
 #include "../util/ListPickerActivity.h"
 #include "BookDetailsActivity.h"
 #include "BookFusionBookIdStore.h"
@@ -22,6 +25,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BookFinished.h"
+#include "util/NameFilter.h"
 #include "util/SleepBootImages.h"
 #include "util/SwipeToDelete.h"
 #include "util/SyncBookLauncher.h"
@@ -31,6 +35,12 @@ namespace {
 constexpr unsigned long GO_HOME_MS = 1000;
 bool isBookEntry(const std::string& entry) {
   return FsHelpers::hasEpubExtension(entry) || FsHelpers::hasXtcExtension(entry);
+}
+// The file types the browser lists in Books mode.
+bool isListedFile(const std::string_view filename) {
+  return FsHelpers::hasEpubExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
+         FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename) ||
+         FsHelpers::hasImageExtension(filename) || FsHelpers::hasPdfExtension(filename);
 }
 }  // namespace
 
@@ -45,6 +55,12 @@ void FileBrowserActivity::loadFiles() {
   authorCacheReady = false;
   tagCacheReady = false;
   dateAddedCacheReady = false;
+
+  if (!searchQuery.empty()) {
+    collectSearchResults();
+    finishLoad();
+    return;
+  }
 
   auto root = Storage.open(basepath.c_str());
   if (!root || !root.isDirectory()) {
@@ -69,15 +85,61 @@ void FileBrowserActivity::loadFiles() {
         if (FsHelpers::checkFileExtension(filename, ".bin")) {
           fileEntries.emplace_back(filename);
         }
-      } else if (FsHelpers::hasEpubExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
-                 FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename) ||
-                 FsHelpers::hasImageExtension(filename) || FsHelpers::hasPdfExtension(filename)) {
+      } else if (isListedFile(filename)) {
         fileEntries.emplace_back(filename);
       }
     }
   }
   root.close();
+  finishLoad();
+}
 
+void FileBrowserActivity::collectSearchResults() {
+  std::string base = basepath;
+  if (base.empty() || base.back() != '/') base += '/';
+
+  // Folders still to read, relative to basepath ("" = basepath itself). An
+  // explicit stack instead of recursion: the walk runs on the render task, whose
+  // stack must not grow with the card's folder depth. Depth is capped, so a
+  // handful of entries covers a typical card.
+  std::vector<std::string> pending;
+  pending.reserve(16);
+  pending.emplace_back();
+  // One filename buffer for the whole walk: 256 bytes is the stack budget, and
+  // FAT long names fit in it.
+  char name[256];
+  size_t seen = 0;
+  bool capped = false;
+  while (!pending.empty() && !capped) {
+    const std::string rel = std::move(pending.back());
+    pending.pop_back();
+    auto dir = Storage.open((base + rel).c_str());
+    if (!dir || !dir.isDirectory()) continue;
+    const int depth = static_cast<int>(std::count(rel.begin(), rel.end(), '/'));
+    dir.rewindDirectory();
+    for (auto file = dir.openNextFile(); file; file = dir.openNextFile()) {
+      if ((++seen & 0x1Fu) == 0) vTaskDelay(1);  // a large card takes seconds: keep the watchdog fed
+      file.getName(name, sizeof(name));
+      if ((!SETTINGS.showHiddenFiles && name[0] == '.') || FsHelpers::isSystemFolderName(name)) continue;
+      const bool matches = NameFilter::contains(name, searchQuery);
+      if (file.isDirectory()) {
+        std::string child = rel + name + "/";
+        if (matches) folderEntries.push_back(child);
+        if (depth < MAX_SEARCH_DEPTH) pending.push_back(std::move(child));
+      } else if (matches && isListedFile(name)) {
+        fileEntries.push_back(rel + name);
+      }
+      if (fileEntries.size() + folderEntries.size() >= MAX_SEARCH_RESULTS) {
+        capped = true;
+        break;
+      }
+    }
+    dir.close();
+  }
+  if (capped) LOG_INF("FileBrowser", "Search stopped at %u matches", static_cast<unsigned>(MAX_SEARCH_RESULTS));
+}
+
+void FileBrowserActivity::finishLoad() {
   // A PDF that has been converted shows as its EPUB only ("Book.pdf" beside "Book.epub").
   {
     size_t kept = 0;
@@ -278,11 +340,18 @@ void FileBrowserActivity::clearFileMetadata(const std::string& fullPath) {
 
 void FileBrowserActivity::loop() {
   if (renameFlow.poll(*this, renderer, mappedInput)) return;
+  // The render task is rebuilding `files` for a new search.
+  if (pendingSearch) return;
+  if (swallowKeyRelease) {
+    if (!searchKeysHeld()) swallowKeyRelease = false;
+    return;
+  }
 
   // Long press BACK (1s+) goes to root folder (Books mode only).
   // In firmware-pick mode we keep navigation simple: short Back = up dir / cancel.
   if (mode == Mode::Books && mappedInput.isPressed(MappedInputManager::Button::Back) &&
       mappedInput.getHeldTime() >= GO_HOME_MS && basepath != "/" && !lockLongPressBack) {
+    searchQuery.clear();
     basepath = "/";
     loadFiles();
     selectorIndex = 0;
@@ -291,8 +360,12 @@ void FileBrowserActivity::loop() {
   }
   // Power short-press → sort menu. Suppressed during book-options modal and while
   // a sort rebuild is pending.
+  // Front Right opens it too on the button boards (Books mode, where Left/Right
+  // no longer step the list). The X4 Pro bar has no Right slot here.
   if (!showingBookOptions && !pendingSortRebuild &&
-      sortMenu.checkTrigger(mappedInput, currentSort, ALL_SORT_OPTIONS, ALL_SORT_OPTIONS_COUNT)) {
+      (sortMenu.checkTrigger(mappedInput, currentSort, ALL_SORT_OPTIONS, ALL_SORT_OPTIONS_COUNT) ||
+       (mode == Mode::Books && mappedInput.wasReleased(MappedInputManager::Button::Right) &&
+        sortMenu.open(currentSort, ALL_SORT_OPTIONS, ALL_SORT_OPTIONS_COUNT)))) {
     requestUpdate();
     return;
   }
@@ -317,6 +390,12 @@ void FileBrowserActivity::loop() {
 
   if (lockLongPressBack && mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     lockLongPressBack = false;
+    return;
+  }
+
+  // Front Left (X3/X4), or the Search slot beside Back on the X4 Pro bar.
+  if (mode == Mode::Books && !showingBookOptions && mappedInput.wasReleased(MappedInputManager::Button::Left)) {
+    openSearchKeyboard();
     return;
   }
 
@@ -587,9 +666,11 @@ void FileBrowserActivity::loop() {
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    // Short press: go up one directory, or go home if at root
+    // Short press: leave search, else go up one directory, or go home if at root
     if (mappedInput.getHeldTime() < GO_HOME_MS) {
-      if (basepath != "/") {
+      if (!searchQuery.empty()) {
+        clearSearch();
+      } else if (basepath != "/") {
         const std::string oldPath = basepath;
 
         basepath.replace(basepath.find_last_of('/'), std::string::npos, "");
@@ -613,17 +694,26 @@ void FileBrowserActivity::loop() {
     }
   }
 
-  // Process normal navigation
+  // Process normal navigation. In Books mode the front Left/Right are Search
+  // and Sort, so only the side keys step the list; the firmware picker keeps
+  // all four.
   int listSize = static_cast<int>(files.size());
-  buttonNavigator.onNextPress([this, listSize] {
+  const bool sideKeysOnly = mode == Mode::Books;
+  const auto stepNext = [this, listSize] {
     selectorIndex = ButtonNavigator::nextIndex(static_cast<int>(selectorIndex), listSize);
     requestUpdate();
-  });
-
-  buttonNavigator.onPreviousPress([this, listSize] {
+  };
+  const auto stepPrevious = [this, listSize] {
     selectorIndex = ButtonNavigator::previousIndex(static_cast<int>(selectorIndex), listSize);
     requestUpdate();
-  });
+  };
+  if (sideKeysOnly) {
+    buttonNavigator.onPress({MappedInputManager::Button::Down}, stepNext);
+    buttonNavigator.onPress({MappedInputManager::Button::Up}, stepPrevious);
+  } else {
+    buttonNavigator.onNextPress(stepNext);
+    buttonNavigator.onPreviousPress(stepPrevious);
+  }
 
   // Full Touch: a vertical swipe turns a page, matching the held side key.
   int swipeIndex = static_cast<int>(selectorIndex);
@@ -633,15 +723,61 @@ void FileBrowserActivity::loop() {
     return;
   }
 
-  buttonNavigator.onNextContinuous([this, listSize, pageItems] {
+  const auto pageNext = [this, listSize, pageItems] {
     selectorIndex = ButtonNavigator::nextPageIndex(static_cast<int>(selectorIndex), listSize, pageItems);
     requestUpdate();
-  });
-
-  buttonNavigator.onPreviousContinuous([this, listSize, pageItems] {
+  };
+  const auto pagePrevious = [this, listSize, pageItems] {
     selectorIndex = ButtonNavigator::previousPageIndex(static_cast<int>(selectorIndex), listSize, pageItems);
     requestUpdate();
+  };
+  if (sideKeysOnly) {
+    buttonNavigator.onContinuous({MappedInputManager::Button::Down}, pageNext);
+    buttonNavigator.onContinuous({MappedInputManager::Button::Up}, pagePrevious);
+  } else {
+    buttonNavigator.onNextContinuous(pageNext);
+    buttonNavigator.onPreviousContinuous(pagePrevious);
+  }
+}
+
+void FileBrowserActivity::openSearchKeyboard() {
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), searchQuery,
+                                                           NameFilter::MAX_QUERY_CHARS, InputType::Text);
+  if (!keyboard) {
+    LOG_ERR("FileBrowser", "OOM: search keyboard");
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
+    // The key that closed the keyboard (Back, Done on Confirm, or the X4 Pro
+    // bar's Done on Right) is still down: its release belongs to the keyboard.
+    swallowKeyRelease = searchKeysHeld();
+    const auto* kb = result.isCancelled ? nullptr : std::get_if<KeyboardResult>(&result.data);
+    if (!kb) return;
+    const std::string query = NameFilter::trimmed(kb->text);
+    if (query.empty()) {
+      // Submitting an empty query is the other way to leave search.
+      if (!searchQuery.empty()) clearSearch();
+      return;
+    }
+    searchQuery = query;
+    selectorIndex = 0;
+    pendingSearch = true;
+    requestUpdate(true);
   });
+}
+
+bool FileBrowserActivity::searchKeysHeld() const {
+  return mappedInput.isPressed(MappedInputManager::Button::Back) ||
+         mappedInput.isPressed(MappedInputManager::Button::Confirm) ||
+         mappedInput.isPressed(MappedInputManager::Button::Left) ||
+         mappedInput.isPressed(MappedInputManager::Button::Right);
+}
+
+void FileBrowserActivity::clearSearch() {
+  searchQuery.clear();
+  loadFiles();
+  selectorIndex = 0;
+  requestUpdate(true);
 }
 
 void FileBrowserActivity::activateSelectedEntry() {
@@ -664,6 +800,7 @@ void FileBrowserActivity::activateSelectedEntry() {
   if (basepath.back() != '/') basepath += "/";
 
   if (isDirectory) {
+    searchQuery.clear();
     basepath += entry.substr(0, entry.length() - 1);
     loadFiles();
     selectorIndex = 0;
@@ -876,6 +1013,19 @@ std::string getFileExtension(std::string filename) {
 }
 
 void FileBrowserActivity::render(RenderLock&&) {
+  // New search: say so before the folder walk, which can take seconds on a full card.
+  if (pendingSearch) {
+    GUI.drawPopup(renderer, tr(STR_SEARCHING_BOOK));
+    if (SETTINGS.darkMode) {
+      renderer.invertScreen();
+      renderer.displayBuffer();
+      renderer.invertScreen();
+    }
+    loadFiles();
+    selectorIndex = 0;
+    pendingSearch = false;
+  }
+
   // Deferred sort rebuild: show a "Sorting…" popup before doing the (potentially slow)
   // metadata pass on first selection of an Author/DateAdded mode.
   if (pendingSortRebuild) {
@@ -903,14 +1053,22 @@ void FileBrowserActivity::render(RenderLock&&) {
           ? std::string(tr(STR_SELECT_FIRMWARE_FILE))
           : ((basepath == "/") ? std::string(tr(STR_SD_CARD)) : basepath.substr(basepath.rfind('/') + 1));
   // Show folder name in header; right side shows the active sort label (Books mode only).
+  char searchLabel[NameFilter::MAX_QUERY_CHARS + 16];
+  if (!searchQuery.empty())
+    snprintf(searchLabel, sizeof(searchLabel), tr(STR_SEARCH_FILTER_FORMAT), searchQuery.c_str());
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, folderName.c_str(),
-                 (mode == Mode::Books) ? sortModeLabel(currentSort) : nullptr,
+                 (mode != Mode::Books) ? nullptr : (searchQuery.empty() ? sortModeLabel(currentSort) : searchLabel),
                  showingBookOptions ? nullptr : tr(STR_SORT));
 
   const int pathLineHeight = renderer.getLineHeight(SMALL_FONT_ID);
   const Rect contentRect = listRect();
   if (files.empty()) {
+    char noMatches[NameFilter::MAX_QUERY_CHARS + 32];
     const char* emptyMsg = (mode == Mode::PickFirmware) ? tr(STR_NO_BIN_FILES) : tr(STR_NO_FILES_FOUND);
+    if (!searchQuery.empty()) {
+      snprintf(noMatches, sizeof(noMatches), tr(STR_SEARCH_NO_MATCHES), searchQuery.c_str());
+      emptyMsg = noMatches;
+    }
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, contentRect.y + 20, emptyMsg);
   } else {
     // The chosen sleep folder ("name/") and boot image ("name.bmp") as they
@@ -987,17 +1145,24 @@ void FileBrowserActivity::render(RenderLock&&) {
   }
 
   // Help text
-  const char* backLabel = (basepath == "/") ? (mode == Mode::PickFirmware ? tr(STR_BACK) : tr(STR_HOME)) : tr(STR_BACK);
+  const char* backLabel = !searchQuery.empty() ? tr(STR_CLEAR_BUTTON)
+                          : (basepath == "/")  ? (mode == Mode::PickFirmware ? tr(STR_BACK) : tr(STR_HOME))
+                                               : tr(STR_BACK);
   // In PickFirmware mode, Confirm on a .bin returns the path to the caller (not "open"); show
   // STR_SELECT instead. Directories in the same picker still descend, so keep STR_OPEN there.
   const bool selectingFirmwareFile = mode == Mode::PickFirmware && !files.empty() && files[selectorIndex].back() != '/';
   const char* confirmLabel = files.empty() ? "" : (selectingFirmwareFile ? tr(STR_SELECT) : tr(STR_OPEN));
   // Sort menu open: Back closes, Confirm selects the field / flips its direction.
-  const auto labels = (showingBookOptions || sortMenu.isOpen())
-                          ? mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN))
-                          : mappedInput.mapLabels(backLabel, confirmLabel, files.empty() ? "" : tr(STR_DIR_UP),
-                                                  files.empty() ? "" : tr(STR_DIR_DOWN));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  // Books mode: Left searches and Right sorts. The X4 Pro bar gets Search beside
+  // Back; its Sort stays on the Power key.
+  const bool modal = showingBookOptions || sortMenu.isOpen();
+  const char* leftLabel = mode == Mode::Books ? tr(STR_SEARCH) : (files.empty() ? "" : tr(STR_DIR_UP));
+  const char* rightLabel = mode == Mode::Books ? (CrossPointSettings::FULL_TOUCH_UI ? "" : tr(STR_SORT))
+                                               : (files.empty() ? "" : tr(STR_DIR_DOWN));
+  const auto labels = modal ? mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN))
+                            : mappedInput.mapLabels(backLabel, confirmLabel, leftLabel, rightLabel);
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4,
+                      /*allSlots=*/!modal && mode == Mode::Books);
   // Power short-press opens the sort menu; surface that as a sideways hint. Hidden while a
   // modal is open (book-options suppresses Power-to-sort; the sort menu is already up).
   if (!showingBookOptions && !sortMenu.isOpen()) GUI.drawPowerButtonHint(renderer, tr(STR_SORT));

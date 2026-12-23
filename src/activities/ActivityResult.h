@@ -125,6 +125,14 @@ struct ClippingJumpResult {
   bool pageIsLocal = true;
 };
 
+// Returned by EpubReaderSearchActivity when the user opens a match: the chapter and
+// the match's chapter visible-text offset, which the reader turns into a page
+// once that chapter is laid out under the current settings.
+struct SearchJumpResult {
+  uint16_t spineIndex = 0;
+  uint32_t visibleTextOffset = 0;
+};
+
 // Returned by ClipSelectionActivity in single-word mode: one word picked off the
 // page, with none of the surrounding context a clipping needs. Used by the
 // reader's dictionary lookup, which wants the word and nothing else.
@@ -137,10 +145,11 @@ struct ListPickResult {
   int index = 0;
 };
 
-using ResultVariant = std::variant<std::monostate, WifiResult, KeyboardResult, MenuResult, FrontlightResult,
-                                   ReaderActionResult, ReaderComboResult, ChapterResult, PercentResult, PageResult,
-                                   SyncResult, NetworkModeResult, FootnoteResult, BookContextResult, FilePathResult,
-                                   ClippingResult, ClippingJumpResult, WordPickResult, ListPickResult>;
+using ResultVariant =
+    std::variant<std::monostate, WifiResult, KeyboardResult, MenuResult, FrontlightResult, ReaderActionResult,
+                 ReaderComboResult, ChapterResult, PercentResult, PageResult, SyncResult, NetworkModeResult,
+                 FootnoteResult, BookContextResult, FilePathResult, ClippingResult, ClippingJumpResult,
+                 SearchJumpResult, WordPickResult, ListPickResult>;
 
 struct ActivityResult {
   bool isCancelled = false;

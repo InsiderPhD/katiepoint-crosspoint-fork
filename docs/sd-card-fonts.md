@@ -118,8 +118,9 @@ To convert your own TrueType/OpenType fonts:
 
 Add `--4bit` to either command to store 16 coverage levels per glyph pixel
 instead of four (header flags `0x0002` instead of `0x0001`). With "16-Level
-Text" on, the Xteink X3 and the Picco draw these at all sixteen tones; every
-other board, and the X3 with the setting off, folds them onto the usual four.
+Text" on, the Xteink X3, the Picco and X4 Pros with a UC8179 panel draw these at
+all sixteen tones; every other board, and any with the setting off, folds them
+onto the usual four.
 A 4-bit family's glyph bitmaps are twice the size of a 2-bit one, so expect
 twice the SD bytes and twice the glyph RAM per page; give it its own family
 name (for example `MyFont16`) so it can sit beside the 2-bit build.
@@ -134,8 +135,8 @@ name (for example `MyFont16`) so it can sit beside the 2-bit build.
 `build-sd-fonts.py` takes the same `--4bit` / `--gamma` switches, or per
 family `four_bit: true` and `gamma:` keys in `sd-fonts.yaml`.
 
-The built-in Bookerly needs none of this on the Picco: that firmware links a
-16-level render of it (`lib/EpdFont/builtinFonts/4bit/`), so 16-Level Text is
+The built-in Bookerly needs none of this on the Picco and the X4 Pro: their
+firmware links a 16-level render of it (`lib/EpdFont/builtinFonts/4bit/`), so 16-Level Text is
 smooth with the default font. The X3 keeps the 2-bit Bookerly, which has four
 tones in every mode; a 4-bit SD font is its route to sixteen.
 
@@ -155,9 +156,9 @@ Combine presets with commas: `--intervals latin-ext,greek,cyrillic`
 
 Install custom fonts via WiFi upload or manual SD card copy.
 
-## TrueType / OpenType fonts (X4 Pro and X4C only)
+## TrueType / OpenType fonts (X4 Pro, X4C, Picco and EEGO A4)
 
-Boards with PSRAM (X4 Pro, X4C) can also read with a `.ttf` or `.otf` file
+Boards with PSRAM (X4 Pro, X4C, Picco, EEGO A4) can also read with a `.ttf` or `.otf` file
 directly, with no conversion step. The X3 and X4 have no PSRAM: they ignore
 these files and keep using `.cpfont` fonts.
 
@@ -184,12 +185,10 @@ Family**, next to the built-in and `.cpfont` families, and follows the same
 - Limits: 3 MB per file, 4 MB per family, family names up to 31 characters. A
   file over the limit is not listed. Large CJK fonts will not fit: convert
   those to `.cpfont` instead.
-- Rendering uses the stb_truetype rasteriser: no hinting, variable fonts are
-  drawn at their default instance, kerning is read from the `kern` table or
-  simple GPOS pair lookups, and `fi`/`fl`/`ff` ligatures need the font to map
-  U+FB00-U+FB04. A font converted to `.cpfont` (FreeType, hinted) is sharper at
-  small sizes.
-- Only install font files you trust. stb_truetype does not validate font data;
-  a corrupt file can crash the device when the book opens. If that happens,
-  pick another font in Settings or remove the file from the card.
+- Rendering uses FreeType with light auto-hinting: stems line up with the pixel
+  grid vertically, so baselines and x-heights are crisp, and letter spacing stays
+  as designed. A variable font's bold (and italic, if it has that axis) is its own
+  design, not a synthesised one. Kerning is read from the `kern` table or GPOS,
+  and `fi`/`fl`/`ff` ligatures need the font to map U+FB00-U+FB04.
+- A damaged font file is refused, or its broken letters are drawn blank.
 

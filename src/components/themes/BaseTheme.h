@@ -88,16 +88,10 @@ struct ThemeMetrics {
   // itself stays anchored to the bottom (see BaseTheme::drawStatusBar).
   int statusBarContentGap;
 
-  int keyboardKeyWidth;
   int keyboardKeyHeight;
   int keyboardKeySpacing;
-  int keyboardBottomKeyHeight;
-  int keyboardBottomKeySpacing;
-  bool keyboardBottomAligned;
   bool keyboardCenteredText;
-  int keyboardVerticalOffset;
   int keyboardTextFieldWidthPercent;
-  int keyboardWidthPercent;
   int keyboardKeyCornerRadius;
 };
 
@@ -146,7 +140,13 @@ enum UIIcon {
 // follow Lucide's chevron-* icons: two 45-degree arms, twice as wide as tall.
 enum class OverlayGlyph : uint8_t { Close, Plus, Minus, ChevronUp, ChevronDown, ChevronLeft, ChevronRight };
 
-enum class KeyboardKeyType { Normal, Shift, Mode, Space, Del, Ok, Disabled };
+enum class KeyboardKeyType : uint8_t { Normal, Shift, ShiftOnce, ShiftLocked, Mode, Space, Del, Ok };
+
+// Plain is a paper cap on the gray panel. Ink is the key under the selection (or
+// Done at rest on touch boards); Ring marks the selection where ink would mislead:
+// while the cursor is being moved instead, and on a Done that is already ink.
+// Outline is for keys drawn on paper, off the panel (the accent row).
+enum class KeyboardKeyLook : uint8_t { Plain, Ink, Ring, Outline };
 
 // The two reader status bars. Each bar has its own per-element positions
 // (CrossPointSettings::statusBarPos(element, topBar)) and its own fill bar
@@ -209,16 +209,10 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .statusBarHorizontalMargin = 5,
                                  .statusBarVerticalMargin = 19,
                                  .statusBarContentGap = 3,
-                                 .keyboardKeyWidth = 22,
                                  .keyboardKeyHeight = 40,
-                                 .keyboardKeySpacing = 0,
-                                 .keyboardBottomKeyHeight = 35,
-                                 .keyboardBottomKeySpacing = 5,
-                                 .keyboardBottomAligned = true,
+                                 .keyboardKeySpacing = 6,
                                  .keyboardCenteredText = false,
-                                 .keyboardVerticalOffset = -13,
                                  .keyboardTextFieldWidthPercent = 85,
-                                 .keyboardWidthPercent = 90,
                                  .keyboardKeyCornerRadius = 0};
 
 #if FREEINK_CAP_TOUCH
@@ -415,9 +409,9 @@ class BaseTheme {
   virtual void drawHelpText(const GfxRenderer& renderer, Rect rect, const char* label) const;
   virtual void drawTextField(const GfxRenderer& renderer, Rect rect, const int textWidth, bool cursorMode = false,
                              int contentStartX = 0, int contentWidth = 0) const;
-  virtual void drawKeyboardKey(const GfxRenderer& renderer, Rect rect, const char* label, const bool isSelected,
-                               const char* secondaryLabel = nullptr, KeyboardKeyType keyType = KeyboardKeyType::Normal,
-                               bool inactiveSelection = false) const;
+  virtual void drawKeyboardPanel(const GfxRenderer& renderer, Rect rect) const;
+  virtual void drawKeyboardKey(const GfxRenderer& renderer, Rect rect, const char* label, KeyboardKeyType keyType,
+                               KeyboardKeyLook look, const char* secondaryLabel = nullptr) const;
   virtual bool showsFileIcons() const { return false; }
 
   // Shared constants and helpers for battery drawing (used by all themes)

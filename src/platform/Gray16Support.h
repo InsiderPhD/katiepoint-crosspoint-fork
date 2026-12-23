@@ -19,8 +19,8 @@
 #define CROSSPOINT_GRAY16_PLANES 0
 #endif
 
-// CROSSPOINT_GRAY16_IMAGE: the 4 bpp image API (Picco SSD2677 with its two-step text
-// turn; UC8179 X4 Pro images only, from jpirnay's calibration). A full-screen level
+// CROSSPOINT_GRAY16_IMAGE: the 4 bpp image API (images, and the two-step text turn:
+// Picco SSD2677, X4 Pro UC8179). A full-screen level
 // buffer is 192 KB, so PSRAM boards only.
 #if FREEINK_DEVICE_PICCO || FREEINK_DEVICE_X4PRO
 #define CROSSPOINT_GRAY16_IMAGE 1

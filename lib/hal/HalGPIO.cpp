@@ -7,6 +7,8 @@
 #include <Wire.h>
 #include <esp_sleep.h>
 
+#include <algorithm>
+
 #if FREEINK_MCU_S3
 // USB host detection via the USB Serial JTAG start-of-frame counter (no VBUS pin).
 #include <soc/soc.h>
@@ -257,6 +259,9 @@ void HalGPIO::update() {
   pendingVirtualPresses = 0;
 
   inputMgr.update();
+#if FREEINK_CAP_TOUCH
+  updateTouchLanding();
+#endif
   serviceBootPowerLatch();
 
   // An edge is reported for exactly one update(), as before; ticks that skip the
@@ -329,6 +334,44 @@ bool HalGPIO::wasTouchTap(float& nx, float& ny) const { return inputMgr.wasTouch
 bool HalGPIO::wasStationaryTouchTap() const { return inputMgr.wasStationaryTouchTap(); }
 
 bool HalGPIO::wasTouchPressedAt(float& nx, float& ny) const { return inputMgr.wasTouchPressedAt(nx, ny); }
+
+#if FREEINK_CAP_TOUCH
+void HalGPIO::updateTouchLanding() {
+  const InputManager::TouchSnapshot snapshot = inputMgr.getTouchSnapshot();
+  touchLanded = false;
+  // An unreadable report says nothing about the fingers: keep what is known, or
+  // each one still down would land again.
+  if (!snapshot.idsStable || (snapshot.count == 0 && snapshot.reportedCount > 0)) return;
+
+  static_assert(TouchLandingTracker::MAX_CONTACTS == InputManager::MAX_TOUCH_CONTACTS);
+  TouchLandingTracker::Contact contacts[TouchLandingTracker::MAX_CONTACTS] = {};
+  for (uint8_t i = 0; i < snapshot.count; ++i) {
+    contacts[i] = {snapshot.points[i].id, snapshot.points[i].point.x, snapshot.points[i].point.y};
+  }
+  touchLanded =
+      touchLandings.update(contacts, snapshot.count, snapshot.hiddenIds, inputMgr.wasTouchPressed(), touchLanding);
+}
+#endif
+
+bool HalGPIO::wasTouchLandedAt(float& nx, float& ny, bool& overlapping) const {
+#if FREEINK_CAP_TOUCH
+  if (inputMgr.getTouchSnapshot().idsStable) {
+    if (!touchLanded) return false;
+    // The SDK's own normalization (InputManager::normalizeTouchPoint is private).
+    const auto& touch = BoardConfig::ACTIVE.touch;
+    const int width = std::max(1, static_cast<int>(touch.rawMaxX) - touch.rawMinX);
+    const int height = std::max(1, static_cast<int>(touch.rawMaxY) - touch.rawMinY);
+    nx = std::min(1.0f, static_cast<float>(touchLanding.x) / width);
+    ny = std::min(1.0f, static_cast<float>(touchLanding.y) / height);
+    overlapping = touchLanding.overlapping;
+    return true;
+  }
+#endif
+  overlapping = false;
+  return wasTouchPressedAt(nx, ny);
+}
+
+bool HalGPIO::hasTouchContacts() const { return inputMgr.getTouchSnapshot().count > 0; }
 
 bool HalGPIO::wasSwipe(float& nxStart, float& nyStart, float& nxEnd, float& nyEnd) const {
   return inputMgr.wasSwipe(nxStart, nyStart, nxEnd, nyEnd);

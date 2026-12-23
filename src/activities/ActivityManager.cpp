@@ -5,8 +5,10 @@
 #endif
 
 #include <BluetoothHIDManager.h>
+#include <HalDisplay.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
+#include <VectorFontSupport.h>
 
 #include "BookSettings.h"
 #include "SdCardFontGlobals.h"
@@ -45,6 +47,14 @@ void ActivityManager::begin() {
   // 12 KB stack: SD card font rendering adds depth (file open + read + decode
   // + ring-buffer insert) on top of an already-deep reader render path, which
   // overflowed the previous 8 KB during on-demand glyph loading.
+  // Boards with TrueType fonts get 20 KB: drawing a new glyph takes FreeType 6-7 KB
+  // of stack (4 KB of it the rasteriser's cell pool; measured on a host build with
+  // .ttf and .otf files), on top of the same render path.
+#if CROSSPOINT_VECTOR_FONTS
+  constexpr uint32_t renderTaskStack = 20480;
+#else
+  constexpr uint32_t renderTaskStack = 12288;
+#endif
   // Pin the render task. On a dual-core part (ESP32-S3 / X4 Pro) putting long
   // renders and cover decodes on CPU 1 keeps them clear of CPU 0's idle watchdog;
   // on single-core (ESP32-C3 / X3 / X4) core 0 is the only option and this is
@@ -55,7 +65,7 @@ void ActivityManager::begin() {
   constexpr BaseType_t renderTaskCore = 0;
 #endif
   xTaskCreatePinnedToCore(&renderTaskTrampoline, "ActivityManagerRender",
-                          12288,              // Stack size
+                          renderTaskStack,    // Stack size (bytes)
                           this,               // Parameters
                           1,                  // Priority
                           &renderTaskHandle,  // Task handle
@@ -160,6 +170,9 @@ void ActivityManager::processPendingActions() {
         continue;
       }
 
+      // Another screen comes up: no longer a book page being painted (ReaderRefreshScope).
+      display.setReaderRefresh(false);
+
       ActivityResult pendingResult = std::move(currentActivity->result);
 
       // Destroy the current activity
@@ -202,6 +215,7 @@ void ActivityManager::processPendingActions() {
       const unsigned long tmL = millis();  // GOHOME-TIMING
       RenderLock lock;
       const unsigned long tmX = millis();  // GOHOME-TIMING
+      display.setReaderRefresh(false);     // as for Pop above
 
       if (pendingAction == PendingAction::Replace) {
         // Destroy the current activity

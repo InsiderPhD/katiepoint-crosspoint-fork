@@ -8,11 +8,11 @@
 // PSRAM boards only (CROSSPOINT_VECTOR_FONTS, see lib/DevicePolicy). Every
 // allocation this class makes is requested from PSRAM explicitly: the font
 // files (the rasteriser needs each file resident), the per-style glyph caches,
-// the rasteriser's scratch, and its own state. Nothing lands in internal DRAM.
+// FreeType's faces and working memory, and its own state. Nothing lands in internal DRAM.
 //
 // STYLES. A family is built from up to four files, one per style role; only
-// the regular file is required. A missing bold is synthesised by widening the
-// regular outline's coverage, a missing italic by shearing it. Supplying real
+// the regular file is required. A missing bold is synthesised by making the
+// regular outline heavier, a missing italic by shearing it. Supplying real
 // Bold / Italic files replaces the synthesised styles with the real designs.
 //
 // CACHES. Each style rasterises glyphs on first use (EpdFontData's
@@ -22,10 +22,11 @@
 // flushed whole. releaseCaches() frees every arena while keeping the font
 // loaded; everything faults back in on demand.
 //
-// LIMITS of the stb_truetype backend: no hinting, no variable-font axes (the
-// default instance is rendered), GPOS kerning limited to plain pair lookups,
-// and ligatures only for fonts that map U+FB00..U+FB04 in their cmap.
-// stb_truetype does not bounds-check font data, so a corrupt file can crash.
+// RENDERING is the SDK's FreeType engine (freeink-sdk FreeInkFont) with light
+// auto-hinting: stems snap to the pixel grid vertically, spacing stays the
+// design's. A variable font's bold and italic come from its own axes. Kerning
+// is read from `kern` or GPOS. Ligatures only for fonts that map
+// U+FB00..U+FB04 in their cmap.
 
 #include "EpdFontData.h"
 
@@ -51,7 +52,7 @@ class TtfEpdFont {
     OK,
     // Out of PSRAM or an SD read error: worth retrying later.
     UNAVAILABLE,
-    // The regular file is not a font stb_truetype can parse: retrying is futile.
+    // The regular file is not a font FreeType can parse: retrying is futile.
     INVALID_FONT,
   };
 

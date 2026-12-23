@@ -306,6 +306,9 @@ inline void appendReaderTypographySettings(SettingSink& v) {
 inline void appendReaderBehaviourSettings(SettingSink& v) {
   v.push_back(SettingInfo::Toggle(StrId::STR_EXTRA_SPACING, &CrossPointSettings::extraParagraphSpacing,
                                   "extraParagraphSpacing", StrId::STR_CAT_READER));
+  v.push_back(SettingInfo::Enum(StrId::STR_TEXT_DARKNESS, &CrossPointSettings::textDarkness,
+                                {StrId::STR_NORMAL, StrId::STR_DARK, StrId::STR_DARKER}, "textDarkness",
+                                StrId::STR_CAT_READER));
   // Text Anti-Aliasing: one row over the persisted textAntiAliasing +
   // textGray16 pair (same shape as the Images row below). None / Default (four
   // tones) everywhere; 16-Level is offered only where the build and the panel
@@ -313,9 +316,8 @@ inline void appendReaderBehaviourSettings(SettingSink& v) {
   // planes, the Picco's text turn). The two field rows below keep their keys
   // and values round-tripping through settings.json (no category = hidden);
   // the visible DynamicEnum has no valuePtr, so JsonSettingsIO never writes
-  // its key -- it exists for the web settings page, which addresses rows by
-  // key. The device Settings list hides it (SettingsActivity.cpp) because the
-  // Font & Layout preview edits it with live sample text.
+  // its key -- the web settings page addresses the row by it. Book Settings
+  // carries a per-book on/off row of its own (FontLayoutPreviewActivity).
   {
     std::vector<StrId> aaModes;
     aaModes.reserve(TextAaMode::Count);
@@ -333,9 +335,6 @@ inline void appendReaderBehaviourSettings(SettingSink& v) {
   }
   v.push_back(SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::textAntiAliasing, "textAntiAliasing"));
   v.push_back(SettingInfo::Toggle(StrId::STR_TEXT_GRAY16, &CrossPointSettings::textGray16, "textGray16"));
-  v.push_back(SettingInfo::Enum(StrId::STR_TEXT_DARKNESS, &CrossPointSettings::textDarkness,
-                                {StrId::STR_NORMAL, StrId::STR_DARK, StrId::STR_DARKER}, "textDarkness",
-                                StrId::STR_CAT_READER));
   // Images: one row over the persisted imageRendering + imageGrayscale pair
   // (CrossInk f1891a2ea0). The two field rows below keep their keys and values
   // round-tripping through settings.json (no category = hidden); the visible

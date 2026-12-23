@@ -102,14 +102,23 @@ inline float textTone(const float coverage, const float lstarPaper, const float 
 // paths or their L* change (test/gray16_text_levels pins the table).
 constexpr int TEXT_BASE_COVERAGE = 10;
 
+// Whether the deep levels are simply the darkest ones (the X4 Pro's 8..15). Then
+// the level nearest in tone already says which side of the base a pixel is on,
+// and no coverage split is needed. The Picco's deep levels lie among the others.
+inline bool deepLevelsAreDarkest(const uint16_t deepLevels) {
+  const uint16_t light = static_cast<uint16_t>(~deepLevels);
+  return deepLevels != 0 && (light & (light + 1u)) == 0;
+}
+
 // The level a 16-level text pixel of `coverage` (0..1) takes: the nearest in L*
 // to textTone(), among the deep-path levels (deepLevels bits) when `deep`, the
 // others when not, so the base (the deep levels, black) reads on its own.
 inline uint8_t textLevel(const float coverage, const bool deep, const float lstar[16], const uint16_t deepLevels) {
   const float target = textTone(coverage, lstar[0], lstar[15]);
+  const bool split = !deepLevelsAreDarkest(deepLevels);
   int best = -1;
   for (int l = 0; l < 16; ++l) {
-    if (((deepLevels >> l) & 1) != deep) continue;
+    if (split && ((deepLevels >> l) & 1) != deep) continue;
     if (best < 0 || std::fabs(lstar[l] - target) < std::fabs(lstar[best] - target)) best = l;
   }
   return static_cast<uint8_t>(best);

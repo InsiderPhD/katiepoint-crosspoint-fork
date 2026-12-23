@@ -188,6 +188,11 @@ class MappedInputManager {
   // False for home-pad contacts, which also report as edge screen points.
   bool wasTouchDownPoint(int& lx, int& ly) const;
 
+  // The same edge for typing: also reports a finger that lands while another is
+  // down (overlapping: no tap follows), once its position has settled.
+  bool wasTouchLandedPoint(int& lx, int& ly, bool& overlapping) const;
+  bool hasTouchContacts() const { return gpio.hasTouchContacts(); }
+
   // Pressed-state feedback point: fires once per contact, on the frame the
   // finger has been down and stationary (within tap slop) for
   // PRESS_FEEDBACK_MS. Touch-down point, same coordinate space as

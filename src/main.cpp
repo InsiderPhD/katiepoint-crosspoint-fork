@@ -48,6 +48,7 @@
 #include "fontIds.h"
 #include "images/LoadingIcon.h"
 #include "network/FirmwareFlasher.h"
+#include "platform/Gray16Lab.h"
 #include "platform/Gray16Levels.h"
 #include "platform/Gray16TextDemo.h"
 #include "platform/UsbSerialJtagHandoff.h"
@@ -1851,6 +1852,12 @@ void loop() {
           LOG_ERR("CMD", "Unknown button: %s", name.c_str());
         }
       }
+#if CROSSPOINT_GRAY16_LAB
+      // Dev-only: `CMD:G16LAB` takes waveform tables over serial (see Gray16Lab).
+      else if (cmd == "G16LAB") {
+        gray16lab::run();
+      }
+#endif
 #if FREEINK_DEVICE_PICCO
       // Dev-only: `CMD:GRAY16TEST` shows the 16-level test grid (see gray16test).
       else if (cmd == "GRAY16TEST") {
@@ -1864,6 +1871,7 @@ void loop() {
         RenderLock lock;
         const bool ok = n >= 0 && n <= 63 && display.setGray16TextSoftPull(static_cast<uint8_t>(n));
         LOG_INF("G16", "text soft pull %ld frames: %s", n, ok ? "set" : "refused");
+      } else if (cmd.startsWith("GRAY16CELLS ")) {
         gray16test::cells(cmd.substring(12));
       } else if (cmd.startsWith("GRAY16PASSES ")) {
         gray16test::passes(cmd.substring(13));

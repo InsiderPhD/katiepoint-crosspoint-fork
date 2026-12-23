@@ -38,7 +38,7 @@
 #include <optional>
 
 #include "BookFusionBookIdStore.h"
-#include "BookFusionBookmarkPush.h"
+#include "BookFusionBookmarkSync.h"
 #include "BookFusionSyncActivity.h"
 #include "BookFusionSyncClient.h"
 #include "BookFusionTokenStore.h"
@@ -56,6 +56,7 @@
 #include "EpubReaderClippingListActivity.h"
 #include "EpubReaderPageSelectionActivity.h"
 #include "EpubReaderPercentSelectionActivity.h"
+#include "EpubReaderSearchActivity.h"
 #include "EpubReaderUtils.h"
 #include "FootnoteMarkers.h"
 #include "HardcoverBookStore.h"
@@ -1818,6 +1819,9 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
     case EpubReaderMenuActivity::MenuAction::GO_TO_PAGE:
       openPageSelection();
       break;
+    case EpubReaderMenuActivity::MenuAction::SEARCH:
+      openSearch();
+      break;
     case EpubReaderMenuActivity::MenuAction::BOOKMARKS: {
       const int currentSpinePageCount = section ? section->pageCount : 0;
       startActivityForResult(std::make_unique<EpubReaderBookmarksActivity>(renderer, mappedInput, epub, epub->getPath(),
@@ -3020,6 +3024,41 @@ void EpubReaderActivity::performDictionaryLookup(const std::string& word) {
   requestUpdate();
 }
 
+void EpubReaderActivity::openSearch() {
+  // Start the result list at the page on screen (its first visible character).
+  uint32_t currentOffset = 0;
+  if (section && section->pageCount > 0) {
+    currentOffset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(section->currentPage)).value_or(0);
+  }
+  auto search = makeUniqueNoThrow<EpubReaderSearchActivity>(renderer, mappedInput, epub, currentSpineIndex,
+                                                            currentOffset, lastSearchQuery);
+  if (!search) {
+    LOG_ERR("ERS", "OOM: search activity");
+    return;
+  }
+  startActivityForResult(std::move(search), [this](const ActivityResult& result) {
+    // get_if: a default ActivityResult is not cancelled but holds monostate.
+    const auto* jump = result.isCancelled ? nullptr : std::get_if<SearchJumpResult>(&result.data);
+    if (!jump) {
+      requestUpdate();
+      return;
+    }
+    clearQueuedPageTurns();
+    RenderLock lock(*this);
+    // Always reload, even within the current chapter: the offset resolves against
+    // the section as it is laid out now (applyPendingPosition).
+    currentSpineIndex = jump->spineIndex;
+    nextPageNumber = 0;
+    pendingVisibleOffset = jump->visibleTextOffset;
+    pendingAnchor.clear();
+    pendingPageJump.reset();
+    pendingPercentJump = false;
+    cachedChapterTotalPageCount = 0;
+    section.reset();
+    requestUpdate();
+  });
+}
+
 void EpubReaderActivity::handleClippingJump(const ClippingJumpResult& jump) {
   clearQueuedPageTurns();
   RenderLock lock(*this);
@@ -3489,7 +3528,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
 #if CROSSPOINT_GRAY16_IMAGE && CROSSPOINT_VECTOR_FONTS
   // 16-level text keeps 16 coverage levels in TrueType glyphs. A no-op unless
   // the setting changed, when the glyph caches are dropped and refilled. Only
-  // where the panel has the text turn (the X4 Pro's UC8179 draws pictures only).
+  // where the panel has the text turn (the Picco, the X4 Pro's UC8179).
   TtfEpdFont::setGray16Glyphs(SETTINGS.textGray16 && display.supportsGray16Image() && display.gray16DeepLevels() != 0);
 #endif
   if (!epub) {
@@ -3629,7 +3668,8 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       } else {
         section->currentPage = std::max(0, nextPageNumber);
       }
-      buildTargetIsPage = !pendingPageJump.has_value() && pendingAnchor.empty() && !pendingPercentJump;
+      buildTargetIsPage = !pendingPageJump.has_value() && pendingAnchor.empty() && !pendingPercentJump &&
+                          pendingVisibleOffset == UINT32_MAX;
 
       // Presses from here until the chapter is on screen move the target page (requestPageTurn).
       sectionBuildActive.store(true, std::memory_order_relaxed);
@@ -3811,6 +3851,18 @@ void EpubReaderActivity::applyPendingPosition(const bool keepCurrentPage) {
       LOG_DBG("ERS", "Anchor '%s' not found in section %d", pendingAnchor.c_str(), currentSpineIndex);
     }
     pendingAnchor.clear();
+  }
+
+  // A search match: its page under the layout just loaded or built.
+  if (pendingVisibleOffset != UINT32_MAX) {
+    if (const auto page = section->getPageForVisibleTextOffset(pendingVisibleOffset)) {
+      section->currentPage = *page;
+      LOG_DBG("ERS", "Resolved text offset %lu to page %d", static_cast<unsigned long>(pendingVisibleOffset), *page);
+    } else {
+      LOG_ERR("ERS", "Text offset %lu not found in section %d", static_cast<unsigned long>(pendingVisibleOffset),
+              currentSpineIndex);
+    }
+    pendingVisibleOffset = UINT32_MAX;
   }
 
   // handles changes in reader settings and reset to approximate position based on cached progress
@@ -4194,11 +4246,13 @@ EpubReaderActivity::BookmarkToggleResult EpubReaderActivity::addBookmark() {
 
   const auto existingIt = std::find_if(bookmarks.begin(), bookmarks.end(), isSameBookmark);
   if (existingIt != bookmarks.end()) {
+    const uint32_t bookFusionId = existingIt->bookFusionId;
     bookmarks.erase(existingIt);
     if (!JsonSettingsIO::saveBookmarks(bookmarks, path.c_str())) {
       LOG_ERR("ERS", "Failed to save bookmark to %s", path.c_str());
       return BookmarkToggleResult::None;
     }
+    BookmarkUtil::recordBookFusionDeletion(epub->getPath(), bookFusionId);
     cachedBookmarks = std::move(bookmarks);
     dropBookmarkNames(cachedBookmarks);
     return BookmarkToggleResult::Removed;
@@ -4772,8 +4826,8 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
   static int textSoftLevel = -1;
   static bool coverageReady = false;
   if (!coverageReady) {
-    const int16_t* lstarX10 = display.gray16LevelLstar();
     const uint16_t deep = display.gray16DeepLevels();
+    const int16_t* lstarX10 = deep ? display.gray16TextLevelLstar() : display.gray16LevelLstar();
     if (!lstarX10) {
       LOG_ERR("ERS", "16-level text: no measured tones from the driver");
       return false;
@@ -4794,7 +4848,8 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
     deepLevels = deep;
     textSoftLevel = softLevel;
     uint8_t lightness[16];  // whole L*, as GrayLevelQuantizer takes them
-    for (int l = 0; l < 16; ++l) lightness[l] = static_cast<uint8_t>((lstarX10[l] + 5) / 10);
+    const int16_t* pictureX10 = deep ? display.gray16TextPictureLstar() : lstarX10;
+    for (int l = 0; l < 16; ++l) lightness[l] = static_cast<uint8_t>((pictureX10[l] + 5) / 10);
     if (!quantizer.init(lightness, 16)) LOG_ERR("ERS", "16-level pictures: measured tones do not fall; disabled");
     for (int c = 0; c < 16; ++c) {
       fullInk[c] = (deep >> coverage[c]) & 1 ? 15 : 0;
@@ -4908,8 +4963,8 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
     // over its box; the base is then taken from the composed levels, since it
     // must hold exactly the deep-path levels black, pictures included. A picture
     // that fails keeps the box the page drew; none painted and the page goes out
-    // as usual. The dither still aims at the clean-draw tones: the turn's own
-    // (page history makes them somewhat darker) are not measured for these paths.
+    // as usual. The dither aims at the turn's tones as a picture shows them where
+    // the driver has measured them (X4 Pro), else at the clean draw's.
     if (quantizer.levels() != 16) return false;
     renderLevels(coverage, coverageTop, coverage8);
     const Gray16Sink sink{levels, w, h, &quantizer, &renderer};
@@ -4981,6 +5036,12 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
   // 2. The levels, rendered while the base draws, then the calibrated passes.
   renderLevels(coverage, coverageTop, coverage8);
   const unsigned long tPlanes = millis();
+  if (ReaderUtils::skipsQueuedGray16() && queuedPageTurns.load(std::memory_order_relaxed) != 0) {
+    // The base is a readable page; the reader is already on the way to the next.
+    display.finishGray16Text(nullptr, true);
+    LOG_DBG("ERS", "16-level passes skipped: a page turn is waiting");
+    return true;
+  }
   display.finishGray16Text(levels, true);
   LOG_INF("ERS", "16-level page: base at %lu ms, planes %lu ms, gray passes %lu ms", tBase - t0, tPlanes - tBase,
           millis() - tPlanes);
@@ -5085,7 +5146,12 @@ bool EpubReaderActivity::presentGray16PlanesPage(Page& page, const int orientedM
 void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop, const int orientedMarginRight,
                                         const int orientedMarginBottom, const int orientedMarginLeft) {
   const auto t0 = millis();
-  const ReaderUtils::ReaderRefreshScope readerRefresh;
+  // Anti-aliased text in one refresh where the panel can (Picco, X4 Pro, EEGO A4). Not with 16-Level
+  // Text, which has its own turn. Moving the footnote marker stays on the Picco's short waveform.
+  const bool text16Turn = SETTINGS.textGray16 && display.supportsGray16Image() && display.gray16DeepLevels() != 0;
+  const ReaderUtils::ReaderRefreshScope readerRefresh(
+      SETTINGS.textAntiAliasing && !text16Turn &&
+      (footnoteSelectIndex < 0 || ReaderUtils::keepsReaderRefreshBetweenPages()));
   // Text Darkness for this paint only -- the B/W frame, the gray strip/overlay
   // passes and the 16-level planes all run inside this call -- so menus and
   // every other screen keep their text as converted.
@@ -5208,7 +5274,12 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing && !SETTINGS.darkMode;
   const bool needsAnyGrayscale = needsTextGrayscale || needsImageGrayscale;
   display.setOverlayFullTone(needsImageGrayscale);
-  const bool afterPlainPage = std::exchange(greyPassSkipped, false);
+  // EEGO A4 only, see greyPassSkipped: the other one-pass panels do not flash after a plain page.
+  const bool afterPlainPage = std::exchange(greyPassSkipped, false) && ReaderUtils::onePassKeepsPictures();
+  // Base and greys in one refresh. A page with pictures needs both grey levels, which only the
+  // EEGO A4's one-pass refresh has; elsewhere it keeps the separate base and grey pass.
+  const bool onePassPage =
+      display.combinesGrayscaleBase() && (!needsImageGrayscale || ReaderUtils::onePassKeepsPictures());
 
   // Absolute planes carry the whole page — background included — instead of
   // masking two intermediate levels over a separately displayed B/W base. That
@@ -5232,7 +5303,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
   const bool overlapBwWaveform = needsAnyGrayscale && grayCaps.stripUploads && gpio.deviceIsX3() &&
                                  !SETTINGS.fadingFix && !absoluteImageGrayscale && !needsImageGrayscale;
   bool bwRefreshPending = false;
-  // EEGO A4: the B/W page is with the driver, waiting for its greys (displayGrayBaseWithRefreshCycle).
+  // One-pass panels: the B/W page is with the driver, waiting for its greys (displayGrayBaseWithRefreshCycle).
   bool greyBaseOwed = false;
 
   // What each grayscale plane pass has to draw. With text AA on that is the whole
@@ -5335,7 +5406,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
       return;
     }
     pagesUntilFullRefresh = 1;
-  } else if (needsImageGrayscale && !display.combinesGrayscaleBase()) {
+  } else if (needsImageGrayscale && !onePassPage) {
     // Double FAST_REFRESH with selective image blanking (pablohc's technique):
     // HALF_REFRESH sets particles too firmly for the grayscale LUT to adjust.
     // Instead, blank only the image area and do two fast refreshes.
@@ -5372,7 +5443,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
     if (overlapBwWaveform) {
       ReaderUtils::triggerWithRefreshCycle(renderer, pagesUntilFullRefresh);
       bwRefreshPending = true;
-    } else if (needsAnyGrayscale && grayCaps.stripUploads && !afterPlainPage) {
+    } else if (needsAnyGrayscale && onePassPage && !afterPlainPage) {
       greyBaseOwed = ReaderUtils::displayGrayBaseWithRefreshCycle(renderer, pagesUntilFullRefresh);
     } else {
       ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
@@ -5531,20 +5602,37 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
     // TODO: Only do this if font supports it
     if (needsAnyGrayscale) {
       // Save the BW frame before the grayscale passes overwrite it, restore
-      // after. Only needed when grayscale actually renders.
-      renderer.storeBwBuffer();
+      // after. Only needed when grayscale actually renders. Without the copy the
+      // framebuffer could not be put back, so the page stays black and white.
+      if (!renderer.storeBwBuffer()) {
+        skipGreyPass();
+        LOG_ERR("ERS", "OOM: B/W copy for the grey pass; skipping AA this page");
+        return;
+      }
       const auto tBwStore = millis();
 
       renderer.clearScreen(absoluteImageGrayscale ? 0xFF : 0x00);
       renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
       renderGrayscalePass();
+      if (!absoluteImageGrayscale) maskClippingHighlightsInGrayPlane();
       renderer.copyGrayscaleLsbBuffers();
       const auto tGrayLsb = millis();
+
+      // As between the strips above: a turn that landed meanwhile wants the next page. One-pass
+      // pages only, whose base is still owed and is painted by restoreBwBuffer()'s cleanup.
+      if (greyBaseOwed && queuedPageTurns.load(std::memory_order_relaxed) != 0) {
+        LOG_DBG("ERS", "Grey pass aborted after one plane: a page turn is waiting");
+        renderer.setRenderMode(GfxRenderer::BW);
+        renderer.restoreBwBuffer();
+        greyPassSkipped = true;
+        return;
+      }
 
       // Render and copy to MSB buffer
       renderer.clearScreen(absoluteImageGrayscale ? 0xFF : 0x00);
       renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
       renderGrayscalePass();
+      if (!absoluteImageGrayscale) maskClippingHighlightsInGrayPlane();
       renderer.copyGrayscaleMsbBuffers();
       const auto tGrayMsb = millis();
 
@@ -6640,7 +6728,7 @@ void EpubReaderActivity::performBookFusionSync() {
   const int currentPage = section ? section->currentPage : nextPageNumber;
   const int totalPages = section ? section->pageCount : cachedChapterTotalPageCount;
 
-  BookFusionBookmarkPush bookmarkPush;
+  BookFusionBookmarkSync bookmarkSync;
   int pendingBookmarks = 0;
 
   // Convert local position to BookFusion format
@@ -6676,7 +6764,7 @@ void EpubReaderActivity::performBookFusionSync() {
       renderer.clearScreen(SETTINGS.darkMode ? 0x00 : 0xFF);  // the page's background, in dark mode too
     }
     // Bookmarks likewise: read the file and map positions while the book is loaded.
-    pendingBookmarks = bookmarkPush.prepare(epub);
+    pendingBookmarks = bookmarkSync.prepare(epub);
     if (section) {
       nextPageNumber = section->currentPage;
       cachedChapterTotalPageCount = section->pageCount;
@@ -6890,7 +6978,7 @@ void EpubReaderActivity::performBookFusionSync() {
       formatSyncStep(msg, sizeof(msg), 3, text);
       showSyncPopup(tr(STR_BF_SYNC), msg);
     }
-    bookmarksPushed = bookmarkPush.push(bookId);
+    bookmarksPushed = bookmarkSync.push(bookId);
     if (SETTINGS.bookfusionSyncHighlights) {
       highlightsPushed = pushBookFusionHighlights(
           epub, bookId,
@@ -6906,10 +6994,10 @@ void EpubReaderActivity::performBookFusionSync() {
           this);
     }
   }
-  bookmarkPush.commit();
+  bookmarkSync.commit(epub);
 
-  // Quick sync is push-only for highlights: new clippings go up (above), but
-  // highlights made elsewhere are NOT pulled here. The pull is a list request
+  // Quick sync is push-only for highlights and bookmarks: new ones go up (above),
+  // but those made elsewhere are NOT pulled here. The pull is a list request
   // plus a chapter-XHTML search per pulled highlight to anchor it, which made
   // the one-gesture sync noticeably long; the reader menu's Sync row
   // (BookFusionSyncActivity, "Highlights only" or Apply) is where the pull and

@@ -107,11 +107,14 @@ bool EpubReaderBookmarksActivity::deleteSelectedBookmark() {
 
   {
     RenderLock lock(*this);
+    const uint32_t bookFusionId = bookmarks[selectorIndex].bookFusionId;
     bookmarks.erase(bookmarks.begin() + selectorIndex);
     const std::string path = BookmarkUtil::getBookmarkPath(epubPath);
     Storage.mkdir(BookmarkUtil::getBookmarksDir().c_str());
     if (!JsonSettingsIO::saveBookmarks(bookmarks, path.c_str())) {
       LOG_ERR("EPB", "Failed to save bookmarks after delete");
+    } else {
+      BookmarkUtil::recordBookFusionDeletion(epubPath, bookFusionId);
     }
 
     if (selectorIndex >= static_cast<int>(bookmarks.size()) && selectorIndex > 0) {

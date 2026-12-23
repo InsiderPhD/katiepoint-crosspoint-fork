@@ -275,9 +275,9 @@ inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntil
 }
 
 // displayWithRefreshCycle() for a page whose grey pass follows. On a panel that paints the B/W base
-// and the greys together (EEGO A4) the base is only handed to the driver. Returns true in that
-// case: nothing is on the panel until displayGrayBuffer(), or cleanupGrayscaleWithFrameBuffer()
-// when the grey pass is dropped, which paints the base alone.
+// and the greys together (HalDisplay::combinesGrayscaleBase) the base is only handed to the driver. Returns true in
+// that case: nothing is on the panel until displayGrayBuffer(), or cleanupGrayscaleWithFrameBuffer() when the grey pass
+// is dropped, which paints the base alone.
 inline bool displayGrayBaseWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh) {
   const bool scrub = pagesUntilFullRefresh <= 1;
   if (!display.combinesGrayscaleBase() ||
@@ -290,14 +290,32 @@ inline bool displayGrayBaseWithRefreshCycle(const GfxRenderer& renderer, int& pa
   return true;
 }
 
+// The one-pass refresh can keep both grey levels (setOverlayFullTone), so pictures may use it. The
+// Picco's and the X4 Pro's has a single grey: text only.
+inline bool onePassKeepsPictures() { return BoardConfig::isEegoA4(); }
+
+// A 16-level page whose base is up may drop its two grey passes when the next turn is already
+// waiting. Tested on the X4 Pro only; the Picco finishes every page.
+inline bool skipsQueuedGray16() { return BoardConfig::isX4Pro(); }
+
+// After a one-pass page the X4 Pro's drivers turn the first fast refresh made outside reader mode
+// into a clean one, which flashes. Reader mode therefore stays on between pages there, so popups
+// over the page do not flash; ActivityManager ends it when the screen changes.
+inline bool keepsReaderRefreshBetweenPages() { return BoardConfig::isX4Pro(); }
+
 // Held while a book page is painted (HalDisplay::setReaderRefresh). Not in dark mode: the readers
 // invert the framebuffer themselves, so the driver cannot tell, and it would drive the whole black
 // background at full length on every turn.
+//
+// onePassText: the page is anti-aliased text that may go out in one refresh. Only the EEGO A4 also
+// wants reader mode for every other page; on the Picco and the X4 Pro those keep their own path.
 struct ReaderRefreshScope {
-  ReaderRefreshScope() { display.setReaderRefresh(!SETTINGS.darkMode); }
+  explicit ReaderRefreshScope(const bool onePassText) {
+    display.setReaderRefresh(!SETTINGS.darkMode && (onePassText || onePassKeepsPictures()));
+  }
   ~ReaderRefreshScope() {
     display.setOverlayFullTone(false);
-    display.setReaderRefresh(false);
+    if (!keepsReaderRefreshBetweenPages()) display.setReaderRefresh(false);
   }
   ReaderRefreshScope(const ReaderRefreshScope&) = delete;
   ReaderRefreshScope& operator=(const ReaderRefreshScope&) = delete;

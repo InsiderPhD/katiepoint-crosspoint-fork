@@ -41,17 +41,11 @@ constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  .statusBarHorizontalMargin = 5,
                                  .statusBarVerticalMargin = 19,
                                  .statusBarContentGap = 3,
-                                 .keyboardKeyWidth = 31,
                                  .keyboardKeyHeight = 40,
-                                 .keyboardKeySpacing = 0,
-                                 .keyboardBottomKeyHeight = 35,
-                                 .keyboardBottomKeySpacing = 5,
-                                 .keyboardBottomAligned = true,
+                                 .keyboardKeySpacing = 6,
                                  .keyboardCenteredText = false,
-                                 .keyboardVerticalOffset = -7,
                                  .keyboardTextFieldWidthPercent = 85,
-                                 .keyboardWidthPercent = 90,
-                                 .keyboardKeyCornerRadius = 6};
+                                 .keyboardKeyCornerRadius = 10};
 
 #if FREEINK_CAP_TOUCH
 // Gesture mode (Full Touch off) reclaims the action-bar strip. See the same

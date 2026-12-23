@@ -30,6 +30,11 @@ class EpubReaderActivity final : public Activity {
   // Set when navigating to a footnote href with a fragment (e.g. #note1).
   // Cleared on the next render after the new section loads and resolves it to a page.
   std::string pendingAnchor;
+  // Set by a Search Book jump: a chapter visible-text offset, resolved to a page
+  // once the target chapter is laid out (applyPendingPosition). UINT32_MAX = none.
+  uint32_t pendingVisibleOffset = UINT32_MAX;
+  // The last Search Book query, offered again the next time Search opens.
+  std::string lastSearchQuery;
   int pagesUntilFullRefresh = 0;
 #if CROSSPOINT_GRAY16_IMAGE
   // 16-level text (SETTINGS.textGray16): the page's 4 bpp levels followed by a
@@ -41,8 +46,8 @@ class EpubReaderActivity final : public Activity {
   // withPictures: a page with pictures (jpirnay's approach, witchhunt-reader
   // ReaderGrayCanvas): the text's levels, each picture's own grays over its box
   // (decoded again in 8 bits, ordered-dithered), up on the 16-level text turn
-  // (Picco), or as one clean 16-level image draw on a panel whose driver has
-  // only displayGray16Image (UC8179 X4 Pro: gray16DeepLevels() == 0).
+  // (the Picco, the X4 Pro's UC8179), or as one clean 16-level image draw on a
+  // panel whose driver has only displayGray16Image (gray16DeepLevels() == 0).
   bool presentGray16Page(Page& page, int orientedMarginLeft, int orientedMarginTop, int viewportBottom,
                          int viewportWidth, bool withPictures = false);
 #endif
@@ -82,7 +87,7 @@ class EpubReaderActivity final : public Activity {
   // Atomic for one reader on the render task: renderContents skips the grey pass when a turn
   // is already waiting (see "flipping does not wait for the grey").
   std::atomic<int8_t> queuedPageTurns{0};
-  // The page on the panel went out without its grey pass. Render task only. On the EEGO A4 the next
+  // The page on the panel went out without its grey pass. Render task only. On the EEGO A4 (only) the next
   // page then paints its B/W base on its own: handed over with its greys it would follow a B/W
   // screen, which the driver flashes clean, and skimming would end in a flash.
   bool greyPassSkipped = false;
@@ -517,6 +522,8 @@ class EpubReaderActivity final : public Activity {
   // the popup naming why it could not.
   void performDictionaryLookup(const std::string& word);
   void handleClippingJump(const ClippingJumpResult& jump);
+  // Menu > Search Book; a picked match reloads its chapter at the match (pendingVisibleOffset).
+  void openSearch();
   void computeOrientedMargins(int& orientedMarginTop, int& orientedMarginRight, int& orientedMarginBottom,
                               int& orientedMarginLeft) const;
 

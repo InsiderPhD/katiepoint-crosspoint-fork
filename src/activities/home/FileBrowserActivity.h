@@ -97,8 +97,30 @@ class FileBrowserActivity final : public Activity {
   bool dateAddedCacheReady = false;
   bool pendingSortRebuild = false;
 
-  // Data loading
+  // Search (Books mode): Left opens the keyboard, and the list then holds every
+  // match under basepath, as paths relative to it ("Sci-Fi/Dune.epub"), so the
+  // open/rename/delete paths that join basepath + entry keep working. Back
+  // clears it; entering a folder from the results leaves search.
+  std::string searchQuery;
+  // Set by the keyboard result; render() shows "Searching" and runs the walk.
+  bool pendingSearch = false;
+  // The keyboard closes on a key press (Back, Done): that key's release must
+  // not also go up a folder, open the selected row or open the sort menu.
+  bool swallowKeyRelease = false;
+  bool searchKeysHeld() const;
+  // Bounds the heap the results take (one std::string per match) and the walk.
+  static constexpr size_t MAX_SEARCH_RESULTS = 200;
+  static constexpr int MAX_SEARCH_DEPTH = 8;
+  void openSearchKeyboard();
+  void clearSearch();
+  // Fills fileEntries / folderEntries with the matches under basepath.
+  void collectSearchResults();
+
+  // Data loading. With a search active this re-runs the search instead of
+  // listing the folder, so a delete or rename keeps the results up to date.
   void loadFiles();
+  // The caches and display list for fileEntries / folderEntries, however filled.
+  void finishLoad();
   // Re-materialise `files` from fileEntries + folderEntries using `currentSort`.
   // Populates the lazy caches on first selection of Author* / DateAdded* modes.
   void rebuildFilesList();

@@ -153,8 +153,8 @@
 
 // --- TrueType / OpenType reader fonts ----------------------------------------
 //
-// Runtime .ttf/.otf rendering (lib/EpdFont/TtfEpdFont over the vendored
-// stb_truetype rasteriser) keeps each font file resident and caches the glyphs
+// Runtime .ttf/.otf rendering (lib/EpdFont/TtfEpdFont over the SDK's
+// FreeType engine) keeps each font file resident and caches the glyphs
 // it rasterises: megabytes, every byte of it placed in PSRAM. No version of
 // that fits beside an open book on the C3, so the feature does not exist there:
 // the rasteriser is not compiled, .ttf/.otf files are invisible to the font
@@ -190,11 +190,12 @@
 //
 // It costs about 150 KB of flash (341 KB of glyph data against 191 KB) and
 // doubles the glyph bytes a page keeps decompressed, so it is on only where a
-// 16-level text path exists and RAM is not the constraint: the Picco. The X3
+// 16-level text path exists and RAM is not the constraint: the Picco and the X4
+// Pro (which draws them in four tones on its SSD1677 and UC8279 panels). The X3
 // draws 16-level text too, but on the C3's heap; it keeps the 2-bit fonts, and
 // 4-bit SD fonts remain its route to sixteen levels.
 #ifndef CROSSPOINT_BUILTIN_FONTS_4BIT
-#if defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO
+#if (defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO) || (defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO)
 #define CROSSPOINT_BUILTIN_FONTS_4BIT 1
 #else
 #define CROSSPOINT_BUILTIN_FONTS_4BIT 0

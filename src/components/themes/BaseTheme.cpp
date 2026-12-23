@@ -1670,74 +1670,114 @@ void BaseTheme::drawTextField(const GfxRenderer& renderer, Rect rect, const int 
   }
 }
 
-void BaseTheme::drawKeyboardKey(const GfxRenderer& renderer, Rect rect, const char* label, const bool isSelected,
-                                const char* secondaryLabel, const KeyboardKeyType keyType,
-                                const bool inactiveSelection) const {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const int cr = metrics.keyboardKeyCornerRadius;
+namespace {
+// Shift: an up arrow, outlined while off, solid for one capital, and solid over
+// a bar when locked. The state has to read from the glyph alone, because the key
+// just pressed is drawn inverted whatever it is.
+void drawShiftGlyph(const GfxRenderer& renderer, const Rect& rect, const KeyboardKeyType type, const bool black) {
+  constexpr int POINTS = 7;
+  const int cx = rect.x + rect.width / 2;
+  const int half = std::min(rect.width, rect.height) / 5;
+  const int stem = half / 2;
+  const int top = rect.y + rect.height / 2 - half;
+  const int shoulder = top + half;
+  const int bottom = shoulder + half * 3 / 4;
+  const int xs[POINTS] = {cx, cx + half, cx + stem, cx + stem, cx - stem, cx - stem, cx - half};
+  const int ys[POINTS] = {top, shoulder, shoulder, bottom, bottom, shoulder, shoulder};
+  if (type != KeyboardKeyType::Shift) renderer.fillPolygon(xs, ys, POINTS, black);
+  for (int i = 0; i < POINTS; ++i) {
+    const int next = (i + 1) % POINTS;
+    renderer.drawLine(xs[i], ys[i], xs[next], ys[next], 2, black);
+  }
+  if (type == KeyboardKeyType::ShiftLocked) renderer.fillRect(cx - stem, bottom + 4, stem * 2 + 1, 3, black);
+}
 
-  if (isSelected) {
-    if (inactiveSelection) {
-      if (cr > 0) {
-        renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, cr, Color::LightGray);
-      } else {
-        renderer.drawRect(rect.x, rect.y, rect.width, rect.height, 2, true);
-      }
-    } else if (keyType == KeyboardKeyType::Disabled) {
-      if (cr > 0) {
-        renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, cr, Color::LightGray);
-      } else {
-        renderer.fillRectDither(rect.x, rect.y, rect.width, rect.height, Color::LightGray);
-      }
+// Backspace: a solid tag pointing left with a cross cut out of it.
+void drawBackspaceGlyph(const GfxRenderer& renderer, const Rect& rect, const bool black) {
+  constexpr int POINTS = 5;
+  const int halfH = std::min(rect.width, rect.height) / 6;
+  const int width = halfH * 3;
+  const int left = rect.x + (rect.width - width) / 2;
+  const int cy = rect.y + rect.height / 2;
+  const int right = left + width;
+  const int xs[POINTS] = {left, left + halfH, right, right, left + halfH};
+  const int ys[POINTS] = {cy, cy - halfH, cy - halfH, cy + halfH, cy + halfH};
+  renderer.fillPolygon(xs, ys, POINTS, black);
+  const int crossX = left + halfH + (right - left - halfH) / 2;
+  const int arm = halfH / 2;
+  renderer.drawLine(crossX - arm, cy - arm, crossX + arm, cy + arm, 2, !black);
+  renderer.drawLine(crossX - arm, cy + arm, crossX + arm, cy - arm, 2, !black);
+}
+}  // namespace
+
+void BaseTheme::drawKeyboardPanel(const GfxRenderer& renderer, const Rect rect) const {
+  renderer.fillRectDither(rect.x, rect.y, rect.width, rect.height, Color::LightGray);
+}
+
+void BaseTheme::drawKeyboardKey(const GfxRenderer& renderer, const Rect rect, const char* label,
+                                const KeyboardKeyType keyType, const KeyboardKeyLook look,
+                                const char* secondaryLabel) const {
+  const int radius = UITheme::getInstance().getMetrics().keyboardKeyCornerRadius;
+  const auto fillCap = [&](const int inset, const Color color) {
+    const int x = rect.x + inset;
+    const int y = rect.y + inset;
+    const int width = rect.width - inset * 2;
+    const int height = rect.height - inset * 2;
+    if (radius > inset) {
+      renderer.fillRoundedRect(x, y, width, height, radius - inset, color);
     } else {
-      if (cr > 0) {
-        renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, cr, Color::Black);
-      } else {
-        renderer.fillRect(rect.x, rect.y, rect.width, rect.height, true);
-      }
+      renderer.fillRect(x, y, width, height, color == Color::Black);
     }
-  } else if (keyType == KeyboardKeyType::Shift || keyType == KeyboardKeyType::Mode || keyType == KeyboardKeyType::Del ||
-             keyType == KeyboardKeyType::Space || keyType == KeyboardKeyType::Ok ||
-             keyType == KeyboardKeyType::Disabled) {
-    if (cr > 0) {
-      renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 1, cr, true);
-    } else {
-      renderer.drawRect(rect.x, rect.y, rect.width, rect.height);
-    }
+  };
+
+  switch (look) {
+    case KeyboardKeyLook::Plain:
+      fillCap(0, Color::White);
+      break;
+    case KeyboardKeyLook::Ink:
+      fillCap(0, Color::Black);
+      break;
+    case KeyboardKeyLook::Ring:
+      fillCap(0, Color::Black);
+      fillCap(3, Color::White);
+      break;
+    case KeyboardKeyLook::Outline:
+      // Not a gray cap: the dither eats the accents, which are all that differ.
+      fillCap(0, Color::Black);
+      fillCap(1, Color::White);
+      break;
   }
+  const bool black = look != KeyboardKeyLook::Ink;
 
-  const bool invert = isSelected && !inactiveSelection;
-
-  if (keyType == KeyboardKeyType::Space) {
-    const int lineHalfWidth = rect.width * 3 / 10;
-    const int centerX = rect.x + rect.width / 2;
-    const int lineY = rect.y + rect.height / 2 + 3;
-    renderer.drawLine(centerX - lineHalfWidth, lineY, centerX + lineHalfWidth, lineY, 3, !invert);
-    return;
+  int font = UI_12_FONT_ID;
+  switch (keyType) {
+    case KeyboardKeyType::Shift:
+    case KeyboardKeyType::ShiftOnce:
+    case KeyboardKeyType::ShiftLocked:
+      drawShiftGlyph(renderer, rect, keyType, black);
+      return;
+    case KeyboardKeyType::Del:
+      drawBackspaceGlyph(renderer, rect, black);
+      return;
+    case KeyboardKeyType::Space:
+      return;  // a blank bar needs no label
+    case KeyboardKeyType::Mode:
+    case KeyboardKeyType::Ok:
+      font = UI_10_FONT_ID;
+      break;
+    case KeyboardKeyType::Normal:
+      break;
   }
+  if (label == nullptr || label[0] == '\0') return;
 
-  if (keyType == KeyboardKeyType::Del) {
-    const int centerX = rect.x + rect.width / 2;
-    const int centerY = rect.y + rect.height / 2;
-    const int arrowLen = rect.width / 4;
-    const int arrowHead = arrowLen / 2;
-    renderer.drawLine(centerX - arrowLen / 2, centerY, centerX + arrowLen / 2, centerY, 3, !invert);
-    renderer.drawLine(centerX - arrowLen / 2, centerY, centerX - arrowLen / 2 + arrowHead, centerY - arrowHead, 3,
-                      !invert);
-    renderer.drawLine(centerX - arrowLen / 2, centerY, centerX - arrowLen / 2 + arrowHead, centerY + arrowHead, 3,
-                      !invert);
-    return;
-  }
+  // Translated Done labels vary in length; everything else fits by design.
+  const std::string text = renderer.truncatedText(font, label, rect.width - 4, EpdFontFamily::BOLD);
+  renderer.drawText(font, rect.x + (rect.width - renderer.getTextWidth(font, text.c_str(), EpdFontFamily::BOLD)) / 2,
+                    rect.y + (rect.height - renderer.getLineHeight(font)) / 2, text.c_str(), black,
+                    EpdFontFamily::BOLD);
 
-  const bool hasSecondary = secondaryLabel != nullptr && secondaryLabel[0] != '\0';
-  const int itemWidth = renderer.getTextWidth(UI_12_FONT_ID, label);
-  const int textX = rect.x + (rect.width - itemWidth) / 2;
-  const int textY = rect.y + (rect.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
-
-  renderer.drawText(UI_12_FONT_ID, textX, textY, label, !invert);
-
-  if (hasSecondary) {
-    const int secWidth = renderer.getTextWidth(SMALL_FONT_ID, secondaryLabel);
-    renderer.drawText(SMALL_FONT_ID, rect.x + rect.width - secWidth - 1, rect.y, secondaryLabel, !invert);
+  if (secondaryLabel != nullptr && secondaryLabel[0] != '\0') {
+    const int width = renderer.getTextWidth(SMALL_FONT_ID, secondaryLabel);
+    renderer.drawText(SMALL_FONT_ID, rect.x + rect.width - width - 3, rect.y, secondaryLabel, black);
   }
 }

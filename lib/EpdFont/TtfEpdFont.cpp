@@ -2,6 +2,7 @@
 
 #if CROSSPOINT_VECTOR_FONTS
 
+#include <FtFont.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Utf8.h>
@@ -14,41 +15,35 @@
 
 namespace {
 
-// Every allocation of this feature, including the rasteriser's own temporaries,
-// is requested from PSRAM by capability rather than left to the size threshold
-// in CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL: the small ones (outline vertices,
-// edge lists) would otherwise land in internal DRAM while a book is open.
+using freeink::font::FtFont;
+
+// Every allocation of this feature, FreeType's own included, is requested from
+// PSRAM by capability rather than left to the size threshold in
+// CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL: the small ones (outline points, hint
+// tables) would otherwise land in internal DRAM while a book is open.
 void* ttfAlloc(const size_t bytes) { return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
 void ttfFree(void* block) { heap_caps_free(block); }
 
-}  // namespace
-
-// stb_truetype, private to this translation unit (STBTT_STATIC), so a second
-// copy linked in from elsewhere cannot collide with it. Its asserts are
-// compiled out: on this target an assert is abort(), and a font file is user
-// data, not an invariant.
-#define STBTT_STATIC
-#define STBTT_malloc(x, u) ((void)(u), ttfAlloc(x))
-#define STBTT_free(x, u) ((void)(u), ttfFree(x))
-#define STBTT_assert(x) ((void)0)
-#define STB_TRUETYPE_IMPLEMENTATION
-#if defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
-#pragma GCC diagnostic ignored "-Wcast-qual"
-#endif
-#include "third_party/stb_truetype.h"
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
-
-namespace {
+// FreeType's allocator. The SDK's default falls back to internal RAM when PSRAM
+// is full; here a font that does not fit is refused instead.
+void routeFreeTypeToPsram() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  FtFont::MemoryCallbacks callbacks;
+  callbacks.allocate = [](void*, const size_t size) { return ttfAlloc(size); };
+  callbacks.deallocate = [](void*, void* block) { ttfFree(block); };
+  callbacks.reallocate = [](void*, void* block, size_t, const size_t size) {
+    return heap_caps_realloc(block, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  };
+  if (!FtFont::configureMemory(&callbacks)) LOG_ERR("TTF", "FreeType already started with its default allocator");
+}
 
 // Bump when a change here alters glyph metrics for the same file and size: it
 // is mixed into contentHash(), so sections laid out with the old metrics are
 // rebuilt instead of being drawn with advances that no longer match.
-constexpr uint32_t TTF_RENDER_REVISION = 1;
+// 2: FreeType instead of stb_truetype (line metrics, kerning, variable weights).
+constexpr uint32_t TTF_RENDER_REVISION = 2;
 
 // Per-style cache, one PSRAM block allocated on the style's first glyph.
 // 256KB holds ~1700 Latin glyphs at the largest reader size.
@@ -58,14 +53,10 @@ constexpr uint32_t KERN_SLOTS = 1024;  // power of two: direct-mapped
 
 // EpdGlyph stores width and height in a byte each.
 constexpr int MAX_GLYPH_DIMENSION = 255;
-constexpr uint32_t SCRATCH_BYTES = static_cast<uint32_t>(MAX_GLYPH_DIMENSION) * MAX_GLYPH_DIMENSION;
 
 // PSRAM the rest of the firmware keeps for itself (page caches, downloads,
 // plugins): a font is refused rather than allowed to take the last of it.
 constexpr size_t PSRAM_RESERVE_BYTES = 1024u * 1024u;
-
-// Synthesised italic: x += ITALIC_SHEAR * y, about 11 degrees.
-constexpr float ITALIC_SHEAR = 0.2f;
 
 constexpr uint32_t FNV_OFFSET = 2166136261u;
 constexpr uint32_t FNV_PRIME = 16777619u;
@@ -93,9 +84,10 @@ uint32_t readBe32(const uint8_t* p) {
 }
 uint16_t readBe16(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
 
-// stb_truetype trusts every offset in the file. Check the one structure whose
-// damage is common in practice: the table directory of a truncated copy or
-// upload. Returns the offset of the first font (0 unless a collection), or -1.
+// The table directory, checked before FreeType sees the file: FreeType accepts a
+// font whose later tables are cut off, and a truncated copy or upload would then
+// load with glyphs missing. Returns the offset of the first font (0 unless a
+// collection), or -1.
 int validatedFontOffset(const uint8_t* bytes, const uint32_t length) {
   if (length < 12) return -1;
   uint32_t offset = 0;
@@ -120,10 +112,14 @@ int validatedFontOffset(const uint8_t* bytes, const uint32_t length) {
   return static_cast<int>(offset);
 }
 
-int16_t clampToShort(const float value) {
-  if (value > 32767.0f) return 32767;
-  if (value < -32768.0f) return -32768;
-  return static_cast<int16_t>(lroundf(value));
+// Whether the font has variation axes, so a bold can come from its own design.
+bool hasVariationAxes(const uint8_t* bytes, const int fontOffset) {
+  const uint8_t* header = bytes + fontOffset;
+  const uint32_t tableCount = readBe16(header + 4);
+  for (uint32_t i = 0; i < tableCount; i++) {
+    if (memcmp(header + 12 + i * 16, "fvar", 4) == 0) return true;
+  }
+  return false;
 }
 
 }  // namespace
@@ -132,9 +128,8 @@ struct TtfEpdFont::Impl {
   struct Source {
     uint8_t* bytes = nullptr;
     uint32_t length = 0;
-    stbtt_fontinfo info{};
     bool parsed = false;
-    bool hasKerning = false;
+    bool variable = false;
   };
 
   struct KernEntry {
@@ -148,7 +143,8 @@ struct TtfEpdFont::Impl {
     uint8_t sourceIndex = 0;
     bool fauxBold = false;
     bool fauxItalic = false;
-    float scale = 0.0f;
+    FtFont ft;                     // one per style over the source's shared bytes; FreeType state in PSRAM
+    int32_t boldStrength26_6 = 0;  // synthesised bold, 0 when the weight is the font's own
 
     // One PSRAM block: glyphs, codepoints, kern cache, slots, then the bitmap arena.
     void* cacheBlock = nullptr;
@@ -168,21 +164,19 @@ struct TtfEpdFont::Impl {
 
   Source sources[STYLE_COUNT];
   Face faces[STYLE_COUNT];
-  uint8_t* scratch = nullptr;  // 8-bit coverage of the glyph being rasterised
-  float pixelsPerEm = 0.0f;
+  uint32_t pixelsPerEm26_6 = 0;
   uint32_t familyBytes = 0;
   uint32_t contentHash = FNV_OFFSET;
-  uint8_t boldPixels = 1;
   bool loaded = false;
   bool oversizeLogged = false;
 
   void resolveFaces();
-  void setupFace(Face& face);
+  bool setupFace(Face& face);
   bool ensureCache(Face& face);
   static void flushGlyphs(Face& face);
   void releaseFaceCache(Face& face);
   const EpdGlyph* faultGlyph(Face& face, uint32_t codepoint);
-  bool rasterise(Face& face, int glyphIndex, EpdGlyph& out);
+  bool rasterise(Face& face, uint32_t glyphIndex, EpdGlyph& out);
   int8_t kerning(Face& face, uint32_t leftCp, uint32_t rightCp);
 
   static const EpdGlyph* missThunk(void* ctx, uint32_t codepoint);
@@ -196,6 +190,7 @@ bool s_gray16Glyphs = false;  // setGray16Glyphs()
 }  // namespace
 
 TtfEpdFont* TtfEpdFont::create() {
+  routeFreeTypeToPsram();
   void* fontBlock = ttfAlloc(sizeof(TtfEpdFont));
   void* implBlock = ttfAlloc(sizeof(Impl));
   if (!fontBlock || !implBlock) {
@@ -221,6 +216,7 @@ void TtfEpdFont::destroy(TtfEpdFont* font) {
     }
   }
   font->releaseCaches();
+  for (auto& face : font->impl_->faces) face.ft.deinit();  // before the bytes it reads
   for (auto& source : font->impl_->sources) {
     ttfFree(source.bytes);
     source.bytes = nullptr;
@@ -252,8 +248,8 @@ TtfEpdFont::LoadResult TtfEpdFont::addSource(const uint8_t style, const char* pa
     file.close();
     return LoadResult::UNAVAILABLE;
   }
-  // stb_truetype reads the file through a pointer, so the whole file is
-  // resident for as long as the font is loaded. PSRAM, capped above.
+  // FreeType reads the file through a pointer, so the whole file is resident
+  // for as long as the font is loaded. PSRAM, capped above.
   auto* bytes = static_cast<uint8_t*>(ttfAlloc(length));
   if (!bytes) {
     LOG_ERR("TTF", "PSRAM alloc failed: %u bytes for %s", static_cast<unsigned>(length), path);
@@ -277,17 +273,21 @@ TtfEpdFont::LoadResult TtfEpdFont::addSource(const uint8_t style, const char* pa
   }
 
   const int fontOffset = validatedFontOffset(bytes, static_cast<uint32_t>(length));
-  source.info = stbtt_fontinfo{};
-  if (fontOffset < 0 || !stbtt_InitFont(&source.info, bytes, fontOffset) || source.info.numGlyphs <= 0) {
-    LOG_ERR("TTF", "%s is not a usable TrueType/OpenType font", path);
+  FtFont::FaceInfo info;
+  const auto inspected = fontOffset < 0 ? FtFont::InspectResult::Unsupported
+                                        : FtFont::inspectMemory(bytes, static_cast<uint32_t>(length), info);
+  if (inspected != FtFont::InspectResult::Ok) {
+    LOG_ERR("TTF", "%s: %s", path,
+            inspected == FtFont::InspectResult::Unavailable ? "not enough PSRAM to open it"
+                                                            : "not a usable TrueType/OpenType font");
     ttfFree(bytes);
-    return LoadResult::INVALID_FONT;
+    return inspected == FtFont::InspectResult::Unavailable ? LoadResult::UNAVAILABLE : LoadResult::INVALID_FONT;
   }
 
   source.bytes = bytes;
   source.length = static_cast<uint32_t>(length);
   source.parsed = true;
-  source.hasKerning = source.info.kern != 0 || source.info.gpos != 0;
+  source.variable = hasVariationAxes(bytes, fontOffset);
   impl_->familyBytes += source.length;
 
   // Identity: which role, how long, and the head and tail of the file. The
@@ -303,8 +303,8 @@ TtfEpdFont::LoadResult TtfEpdFont::addSource(const uint8_t style, const char* pa
   if (length > HASH_SPAN) hash = fnv1a(hash, bytes + length - HASH_SPAN, HASH_SPAN);
   impl_->contentHash = hash;
 
-  LOG_DBG("TTF", "Loaded %s (%u KB, %d glyphs%s)", path, static_cast<unsigned>(length / 1024), source.info.numGlyphs,
-          source.info.cff.size ? ", CFF" : "");
+  LOG_DBG("TTF", "Loaded %s (%u KB%s)", path, static_cast<unsigned>(length / 1024),
+          source.variable ? ", variable" : "");
   return LoadResult::OK;
 }
 
@@ -347,22 +347,38 @@ void TtfEpdFont::Impl::resolveFaces() {
   }
 }
 
-void TtfEpdFont::Impl::setupFace(Face& face) {
-  const stbtt_fontinfo& info = sources[face.sourceIndex].info;
-  // Points at 150 DPI map the em square to pixelsPerEm, as FreeType's
-  // FT_Set_Char_Size does for the .cpfont converter and the built-in fonts.
-  face.scale = stbtt_ScaleForMappingEmToPixels(&info, pixelsPerEm);
+bool TtfEpdFont::Impl::setupFace(Face& face) {
+  const Source& source = sources[face.sourceIndex];
+  // A variable font draws its own bold from the weight axis, for a missing bold
+  // file and for a bold file whose default weight is something else. A static
+  // font's missing bold is the regular outline made heavier.
+  const bool wantsBold = face.fauxBold || face.sourceIndex == BOLD || face.sourceIndex == BOLD_ITALIC;
+  const int weight = wantsBold && source.variable ? 700 : 400;
+  face.boldStrength26_6 = face.fauxBold && !source.variable ? static_cast<int32_t>(pixelsPerEm26_6 / 24) : 0;
+  if (!face.ft.init(source.bytes, source.length, static_cast<uint16_t>((pixelsPerEm26_6 + 32) / 64), weight,
+                    face.fauxItalic)) {
+    LOG_ERR("TTF", "FreeType could not open style %u (stage %u, error %d)", static_cast<unsigned>(face.sourceIndex),
+            static_cast<unsigned>(face.ft.lastInitFailure()), face.ft.lastInitError());
+    return false;
+  }
+  // Light hinting snaps stems to the pixel grid vertically only: baselines and
+  // x-heights come out crisp while letter shapes and spacing stay the design's.
+  // Auto hinting also moves stems sideways, which makes the spacing uneven.
+  FtFont::RenderOptions options;
+  options.hinting = FtFont::HintingMode::Light;
+  options.embolden26_6 = face.boldStrength26_6;
+  if (!face.ft.setRenderOptions(options)) LOG_ERR("TTF", "FreeType was built without its auto-hinter");
 
-  int ascent = 0;
-  int descent = 0;
-  int lineGap = 0;
-  stbtt_GetFontVMetrics(&info, &ascent, &descent, &lineGap);
-  const int lineHeight = static_cast<int>(ceilf(static_cast<float>(ascent - descent + lineGap) * face.scale));
+  // Points at 150 DPI map the em square to pixelsPerEm26_6, as for the .cpfont
+  // converter and the built-in fonts, which take the same FreeType line metrics.
+  FtFont::LineMetrics line;
+  if (!face.ft.lineMetrics26_6(pixelsPerEm26_6, line)) return false;
+  const auto ceilPx = [](const int32_t v) { return static_cast<int>((v + 63) >> 6); };
 
   face.data = EpdFontData{};
-  face.data.advanceY = static_cast<uint8_t>(std::clamp(lineHeight, 1, 255));
-  face.data.ascender = static_cast<int>(ceilf(static_cast<float>(ascent) * face.scale));
-  face.data.descender = static_cast<int>(floorf(static_cast<float>(descent) * face.scale));  // negative, as built-ins
+  face.data.advanceY = static_cast<uint8_t>(std::clamp(ceilPx(line.height26_6), 1, 255));
+  face.data.ascender = ceilPx(line.ascender26_6);
+  face.data.descender = static_cast<int>(line.descender26_6 >> 6);  // negative, as built-ins
   face.data.is2Bit = true;
   face.data.is8Bit = s_gray16Glyphs;
   face.data.glyphMissHandler = &Impl::missThunk;
@@ -374,7 +390,7 @@ void TtfEpdFont::Impl::setupFace(Face& face) {
   // their presentation codepoints, which is where EpdFont::applyLigatures()
   // sends them anyway. Entries are appended in ascending key order, as its
   // binary search requires ('f' pairs sort below the U+FB00-chained ones).
-  const auto has = [&info](const uint32_t codepoint) { return stbtt_FindGlyphIndex(&info, codepoint) != 0; };
+  const auto has = [&face](const uint32_t codepoint) { return face.ft.hasGlyph(codepoint); };
   uint8_t pairCount = 0;
   const auto add = [&](const uint32_t left, const uint32_t right, const uint32_t ligature) {
     face.ligaturePairs[pairCount++] = EpdLigaturePair{(left << 16) | right, ligature};
@@ -387,6 +403,7 @@ void TtfEpdFont::Impl::setupFace(Face& face) {
   if (hasFf && has(0xFB04)) add(0xFB00, 'l', 0xFB04);
   face.data.ligaturePairs = pairCount ? face.ligaturePairs : nullptr;
   face.data.ligaturePairCount = pairCount;
+  return true;
 }
 
 TtfEpdFont::LoadResult TtfEpdFont::load(const uint8_t pointSize) {
@@ -394,11 +411,12 @@ TtfEpdFont::LoadResult TtfEpdFont::load(const uint8_t pointSize) {
   if (!impl_->sources[REGULAR].parsed || pointSize == 0) return LoadResult::INVALID_FONT;
 
   releaseCaches();  // glyphs rasterised at a previous size must not survive
-  impl_->pixelsPerEm = static_cast<float>(pointSize) * 150.0f / 72.0f;
-  // Synthesised bold widens every stroke by this many pixels.
-  impl_->boldPixels = static_cast<uint8_t>(std::clamp(static_cast<int>(lroundf(impl_->pixelsPerEm / 24.0f)), 1, 4));
+  impl_->pixelsPerEm26_6 = (static_cast<uint32_t>(pointSize) * 150u * 64u + 36u) / 72u;
   impl_->resolveFaces();
-  for (auto& face : impl_->faces) impl_->setupFace(face);
+  for (auto& face : impl_->faces) {
+    // The files were opened once already (addSource), so what fails here is memory.
+    if (!impl_->setupFace(face)) return LoadResult::UNAVAILABLE;
+  }
   // The regular style's cache is allocated now rather than on its first glyph,
   // so a font that cannot get one is refused here, before any layout uses it.
   if (!impl_->ensureCache(impl_->faces[REGULAR])) return LoadResult::UNAVAILABLE;
@@ -434,8 +452,7 @@ bool TtfEpdFont::Impl::ensureCache(Face& face) {
   // No PSRAM_RESERVE check here, unlike the font files: once a font is loaded,
   // a refused cache means text that cannot be measured, which is worse for the
   // reader than dipping into the reserve.
-  if (!scratch) scratch = static_cast<uint8_t*>(ttfAlloc(SCRATCH_BYTES));
-  auto* block = scratch ? static_cast<uint8_t*>(ttfAlloc(total)) : nullptr;
+  auto* block = static_cast<uint8_t*>(ttfAlloc(total));
   if (!block) {
     LOG_ERR("TTF", "PSRAM alloc failed: glyph cache (%u bytes)", static_cast<unsigned>(total));
     face.cacheAllocFailed = true;
@@ -475,8 +492,6 @@ void TtfEpdFont::Impl::releaseFaceCache(Face& face) {
 
 void TtfEpdFont::releaseCaches() {
   for (auto& face : impl_->faces) impl_->releaseFaceCache(face);
-  ttfFree(impl_->scratch);
-  impl_->scratch = nullptr;
 }
 
 void TtfEpdFont::setGray16Glyphs(const bool on) {
@@ -495,106 +510,55 @@ void TtfEpdFont::releaseAllCaches() {
   for (TtfEpdFont* font = liveHead_; font; font = font->nextLive_) font->releaseCaches();
 }
 
-bool TtfEpdFont::Impl::rasterise(Face& face, const int glyphIndex, EpdGlyph& out) {
-  const stbtt_fontinfo& info = sources[face.sourceIndex].info;
-
-  int advanceUnits = 0;
-  int leftSideBearing = 0;
-  stbtt_GetGlyphHMetrics(&info, glyphIndex, &advanceUnits, &leftSideBearing);
-  int32_t advance = static_cast<int32_t>(lroundf(static_cast<float>(advanceUnits) * face.scale * 16.0f));
-  // Zero-advance glyphs (combining marks) must stay zero-advance.
-  if (face.fauxBold && advance > 0) advance += fp4::fromPixel(boldPixels);
+bool TtfEpdFont::Impl::rasterise(Face& face, const uint32_t glyphIndex, EpdGlyph& out) {
   out = EpdGlyph{};
-  out.advanceX = static_cast<uint16_t>(std::clamp<int32_t>(advance, 0, 0xFFFF));
   out.dataOffset = face.arenaUsed;
 
-  stbtt_vertex* vertices = nullptr;
-  const int vertexCount = stbtt_GetGlyphShape(&info, glyphIndex, &vertices);
-  if (vertexCount <= 0 || !vertices) {
-    if (vertices) stbtt_FreeShape(&info, vertices);
-    return true;  // no outline (space): metrics only
-  }
-
-  // Bounding box in font units over on-curve and control points (a curve lies
-  // inside the hull of its control points), applying the italic shear first.
-  int minX = INT32_MAX;
-  int minY = INT32_MAX;
-  int maxX = INT32_MIN;
-  int maxY = INT32_MIN;
-  const auto shearX = [&face](const int16_t x, const int16_t y) -> int16_t {
-    return face.fauxItalic ? clampToShort(static_cast<float>(x) + ITALIC_SHEAR * static_cast<float>(y)) : x;
-  };
-  const auto extend = [&](const int x, const int y) {
-    minX = std::min(minX, x);
-    maxX = std::max(maxX, x);
-    minY = std::min(minY, y);
-    maxY = std::max(maxY, y);
-  };
-  for (int i = 0; i < vertexCount; i++) {
-    stbtt_vertex& vertex = vertices[i];
-    vertex.x = shearX(vertex.x, vertex.y);
-    extend(vertex.x, vertex.y);
-    if (vertex.type == STBTT_vcurve || vertex.type == STBTT_vcubic) {
-      vertex.cx = shearX(vertex.cx, vertex.cy);
-      extend(vertex.cx, vertex.cy);
-    }
-    if (vertex.type == STBTT_vcubic) {
-      vertex.cx1 = shearX(vertex.cx1, vertex.cy1);
-      extend(vertex.cx1, vertex.cy1);
-    }
-  }
-
-  // Pixel box, y flipped to screen direction (stbtt_GetGlyphBitmapBox's rule).
-  const int left = static_cast<int>(floorf(static_cast<float>(minX) * face.scale));
-  const int right = static_cast<int>(ceilf(static_cast<float>(maxX) * face.scale));
-  const int top = static_cast<int>(floorf(static_cast<float>(-maxY) * face.scale));
-  const int bottom = static_cast<int>(ceilf(static_cast<float>(-minY) * face.scale));
-  const int extraWidth = face.fauxBold ? boldPixels : 0;
-  const int width = right - left + extraWidth;
-  const int height = bottom - top;
-  if (right <= left || height <= 0) {
-    stbtt_FreeShape(&info, vertices);
+  // The design's own advance, not the hinted one, so a line's width does not
+  // depend on how its stems were snapped. 26.6 to EpdGlyph's 12.4 fixed point.
+  FtFont::GlyphMetrics metrics;
+  if (!face.ft.metricsGlyph26_6(glyphIndex, pixelsPerEm26_6, metrics)) {
+    LOG_ERR("TTF", "Glyph %u did not load (error %d); drawn blank", static_cast<unsigned>(glyphIndex),
+            face.ft.lastGlyphError());
     return true;
   }
-  if (width > MAX_GLYPH_DIMENSION || height > MAX_GLYPH_DIMENSION) {
+  int32_t advance26_6 = metrics.advance26_6;
+  // Zero-advance glyphs (combining marks) must stay zero-advance.
+  if (advance26_6 > 0) advance26_6 += face.boldStrength26_6;
+  out.advanceX = static_cast<uint16_t>(std::clamp<int32_t>((advance26_6 + 2) >> 2, 0, 0xFFFF));
+  if (metrics.width == 0 || metrics.height == 0) return true;  // no outline (space): metrics only
+
+  if (metrics.width > MAX_GLYPH_DIMENSION || metrics.height > MAX_GLYPH_DIMENSION) {
     if (!oversizeLogged) {
-      LOG_ERR("TTF", "Glyph %d is %dx%d px, over the %d px glyph limit; drawn blank", glyphIndex, width, height,
-              MAX_GLYPH_DIMENSION);
+      LOG_ERR("TTF", "Glyph %u is %ux%u px, over the %d px glyph limit; drawn blank", static_cast<unsigned>(glyphIndex),
+              static_cast<unsigned>(metrics.width), static_cast<unsigned>(metrics.height), MAX_GLYPH_DIMENSION);
       oversizeLogged = true;
     }
-    stbtt_FreeShape(&info, vertices);
     return true;
   }
-
-  const uint32_t pixelCount = static_cast<uint32_t>(width) * static_cast<uint32_t>(height);
+  // Room first, by the metrics' box (the bitmap's own box is never larger than
+  // it by more than rounding, and is checked again below).
   const bool eightBit = face.data.is8Bit;
-  const uint32_t packedBytes = eightBit ? pixelCount : (pixelCount + 3) / 4;
-  if (face.arenaUsed + packedBytes > ARENA_BYTES) {
-    stbtt_FreeShape(&info, vertices);
+  const auto packedSize = [eightBit](const uint32_t pixels) { return eightBit ? pixels : (pixels + 3) / 4; };
+  if (face.arenaUsed + packedSize(static_cast<uint32_t>(metrics.width) * metrics.height) > ARENA_BYTES) {
     return false;  // caller flushes and retries
   }
 
-  memset(scratch, 0, pixelCount);
-  stbtt__bitmap coverage;
-  coverage.w = width;
-  coverage.h = height;
-  coverage.stride = width;
-  coverage.pixels = scratch;
-  stbtt_Rasterize(&coverage, 0.35f, vertices, vertexCount, face.scale, face.scale, 0.0f, 0.0f, left, top, 1, nullptr);
-  stbtt_FreeShape(&info, vertices);
-
-  if (extraWidth > 0) {
-    // Synthesised bold: smear coverage to the right. Walking each row right to
-    // left reads only pixels this pass has not rewritten yet.
-    for (int y = 0; y < height; y++) {
-      uint8_t* row = scratch + y * width;
-      for (int x = width - 1; x >= 0; x--) {
-        uint8_t value = row[x];
-        for (int step = 1; step <= extraWidth && x - step >= 0; step++) value = std::max(value, row[x - step]);
-        row[x] = value;
-      }
-    }
+  const freeink::font::GlyphBitmap* bitmap = face.ft.rasterizeGlyph26_6(glyphIndex, pixelsPerEm26_6);
+  if (!bitmap) {
+    LOG_ERR("TTF", "Glyph %u did not render (error %d); drawn blank", static_cast<unsigned>(glyphIndex),
+            face.ft.lastGlyphError());
+    return true;
   }
+  const uint32_t width = bitmap->width;
+  const uint32_t height = bitmap->height;
+  if (!bitmap->pixels || width == 0 || height == 0 || width > MAX_GLYPH_DIMENSION || height > MAX_GLYPH_DIMENSION) {
+    return true;
+  }
+  const uint32_t pixelCount = width * height;
+  const uint32_t packedBytes = packedSize(pixelCount);
+  if (face.arenaUsed + packedBytes > ARENA_BYTES) return false;
+  const uint8_t* const coverage = bitmap->pixels;  // FreeType's, valid until the next glyph
 
   // Pack to the renderer's 2-bit format (MSB first, rows bit-contiguous) with
   // the .cpfont converter's 25/50/75% thresholds, so a vector font prints at
@@ -604,10 +568,10 @@ bool TtfEpdFont::Impl::rasterise(Face& face, const int glyphIndex, EpdGlyph& out
   if (eightBit) {
     // 16-level display path: the coverage as rasterised, one byte per pixel.
     // The renderer maps each value to a panel level.
-    memcpy(packed, scratch, pixelCount);
+    memcpy(packed, coverage, pixelCount);
   } else {
     for (uint32_t i = 0; i < pixelCount; i++) {
-      const uint8_t alpha = scratch[i];
+      const uint8_t alpha = coverage[i];
       const uint8_t level = alpha < 64 ? 0 : alpha < 128 ? 1 : alpha < 192 ? 2 : 3;
       packed[i >> 2] |= static_cast<uint8_t>(level << ((3 - (i & 3)) * 2));
     }
@@ -615,8 +579,8 @@ bool TtfEpdFont::Impl::rasterise(Face& face, const int glyphIndex, EpdGlyph& out
 
   out.width = static_cast<uint8_t>(width);
   out.height = static_cast<uint8_t>(height);
-  out.left = static_cast<int16_t>(left);
-  out.top = static_cast<int16_t>(-top);  // EpdGlyph::top is positive above the baseline
+  out.left = bitmap->xoff;
+  out.top = static_cast<int16_t>(-bitmap->yoff);  // EpdGlyph::top is positive above the baseline
   out.dataLength = static_cast<uint16_t>(std::min<uint32_t>(packedBytes, 0xFFFF));
   face.arenaUsed += packedBytes;
   return true;
@@ -638,8 +602,7 @@ const EpdGlyph* TtfEpdFont::Impl::faultGlyph(Face& face, const uint32_t codepoin
   uint32_t* position = std::lower_bound(face.codepoints, end, codepoint);
   if (position != end && *position == codepoint) return &face.glyphs[face.slots[position - face.codepoints]];
 
-  const stbtt_fontinfo& info = sources[face.sourceIndex].info;
-  const int glyphIndex = stbtt_FindGlyphIndex(&info, static_cast<int>(codepoint));
+  const uint32_t glyphIndex = face.ft.glyphId(codepoint);
   // An unmapped codepoint returns nullptr so EpdFont::getGlyph() retries with
   // U+FFFD; a font without U+FFFD answers that with .notdef (glyph 0), its own
   // missing-glyph box, rather than leaving every such character unreported.
@@ -670,8 +633,6 @@ const EpdGlyph* TtfEpdFont::Impl::faultGlyph(Face& face, const uint32_t codepoin
 
 int8_t TtfEpdFont::Impl::kerning(Face& face, const uint32_t leftCp, const uint32_t rightCp) {
   if (!loaded || leftCp == 0 || rightCp == 0) return 0;
-  const Source& source = sources[face.sourceIndex];
-  if (!source.hasKerning) return 0;
 
   // getKerning() runs for every adjacent pair on every measure and draw pass;
   // the table walk behind it is worth a direct-mapped cache.
@@ -682,13 +643,11 @@ int8_t TtfEpdFont::Impl::kerning(Face& face, const uint32_t leftCp, const uint32
   }
 
   int value = 0;
-  const int leftGlyph = stbtt_FindGlyphIndex(&source.info, static_cast<int>(leftCp));
-  const int rightGlyph = stbtt_FindGlyphIndex(&source.info, static_cast<int>(rightCp));
-  if (leftGlyph != 0 && rightGlyph != 0) {
-    const int units = stbtt_GetGlyphKernAdvance(&source.info, leftGlyph, rightGlyph);
-    // Font units to 4.4 fixed-point pixels, clamped to the int8 contract.
-    value = std::clamp(static_cast<int>(lroundf(static_cast<float>(units) * face.scale * 16.0f)), -128, 127);
-  }
+  // Zero for a glyph the font does not map. 26.6 to 4.4 fixed-point pixels,
+  // clamped to the int8 contract.
+  const int32_t kern26_6 =
+      face.ft.kerningGlyphs26_6(face.ft.glyphId(leftCp), face.ft.glyphId(rightCp), pixelsPerEm26_6);
+  value = std::clamp(static_cast<int>((kern26_6 + 2) >> 2), -128, 127);
   if (entry) *entry = KernEntry{leftCp, rightCp, static_cast<int8_t>(value)};
   return static_cast<int8_t>(value);
 }

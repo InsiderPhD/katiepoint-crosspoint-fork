@@ -522,8 +522,8 @@ and the files backing each one.
 }
 ```
 
-`vectorFonts` is `true` on boards that render TrueType/OpenType files (X4 Pro, X4C). Such
-a family reports an empty `sizes` array: it has no fixed sizes.
+`vectorFonts` is `true` on boards that render TrueType/OpenType files (X4 Pro, X4C, Picco,
+EEGO A4). Such a family reports an empty `sizes` array: it has no fixed sizes.
 
 ---
 

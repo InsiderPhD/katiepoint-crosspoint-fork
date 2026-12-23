@@ -98,6 +98,38 @@ struct BookFusionBookmark {
 };
 
 /**
+ * One bookmark as BookFusion lists it, reduced to what the device keeps. A
+ * position the server left out or sent as null stays negative; the web reader's
+ * bookmarks carry only page_position_in_book.
+ */
+struct BookFusionRemoteBookmark {
+  uint32_t id = 0;
+  int chapterIndex = -1;  // spine index, 0-based
+  float pagePositionInChapter = -1.0f;
+  float pagePositionInBook = -1.0f;
+  char title[65] = {};  // BookmarkEntry::MAX_NAME_LENGTH + NUL, cut on a UTF-8 boundary
+
+  // The chapter of a book with spineCount spine items, or -1 without a usable
+  // position. outPosition receives the fraction (0-1) within that chapter.
+  int chapterPosition(const int spineCount, float& outPosition) const {
+    const bool hasBook = pagePositionInBook >= 0.0f;
+    const float spinePosition = pagePositionInBook * static_cast<float>(spineCount);
+    int chapter = chapterIndex;
+    if ((chapter < 0 || chapter >= spineCount) && hasBook) {
+      chapter = static_cast<int>(spinePosition);
+      if (chapter >= spineCount) chapter = spineCount - 1;
+    }
+    if (chapter < 0 || chapter >= spineCount) return -1;
+    if (pagePositionInChapter < 0.0f && !hasBook) return -1;
+    // Clamped: at a chapter's start the subtraction can round to just below 0.
+    const float position =
+        pagePositionInChapter >= 0.0f ? pagePositionInChapter : spinePosition - static_cast<float>(chapter);
+    outPosition = position < 0.0f ? 0.0f : (position > 1.0f ? 1.0f : position);
+    return chapter;
+  }
+};
+
+/**
  * One highlight to create on BookFusion (POST /api/user/highlights).
  * Pointers are borrowed for the duration of the call.
  */
@@ -205,6 +237,11 @@ class BookFusionSyncClient {
   static Error createBookmark(uint32_t bookId, const BookFusionBookmark& bookmark, uint32_t* outId);
   // GET on the same URL lists the book's bookmarks; only their number is kept.
   static Error countBookmarks(uint32_t bookId, int* outCount);
+  // The same GET, streamed: every bookmark BookFusion holds for the book reaches
+  // onBookmark as it is parsed (the record is reused between calls). On success
+  // *outCount receives the server's total.
+  static Error listBookmarks(uint32_t bookId, void (*onBookmark)(void* ctx, const BookFusionRemoteBookmark& b),
+                             void* ctx, int* outCount);
   // POST /api/user/highlights/search {book_id}: the number of highlights
   // BookFusion holds for the book, from any device.
   static Error countHighlights(uint32_t bookId, int* outCount);

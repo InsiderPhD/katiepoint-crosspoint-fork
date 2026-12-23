@@ -125,6 +125,14 @@ RenameResult renameFile(const std::string& oldPath, const std::string& newPath) 
         LOG_ERR("MOVE", "Failed to move bookmarks %s -> %s", oldBookmarks.c_str(), newBookmarks.c_str());
       }
     }
+    const std::string oldDeleted = BookmarkUtil::getBookFusionDeletedPath(oldPath);
+    const std::string newDeleted = BookmarkUtil::getBookFusionDeletedPath(newPath);
+    if (oldDeleted != newDeleted) {
+      if (Storage.exists(newDeleted.c_str())) Storage.remove(newDeleted.c_str());  // orphan, as above
+      if (Storage.exists(oldDeleted.c_str()) && !Storage.rename(oldDeleted.c_str(), newDeleted.c_str())) {
+        LOG_ERR("MOVE", "Failed to move deleted-bookmark ids %s -> %s", oldDeleted.c_str(), newDeleted.c_str());
+      }
+    }
     if (!ClippingStore::moveForFilePath(oldPath, newPath, "epub")) {
       LOG_ERR("MOVE", "Failed to move clippings for %s", newPath.c_str());
     }

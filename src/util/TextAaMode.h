@@ -41,10 +41,10 @@ inline void apply(const uint8_t mode, uint8_t& antiAliasing, uint8_t& gray16) {
 
 // Whether this build and the panel the boot probe found can draw 16-level
 // text: the X3's two-pass planes (the C3 image also serves the X4, hence the
-// runtime check) and the Picco's text turn. The X4 Pro draws 16-level
-// pictures only, so the choice stays two-way there.
+// runtime check) and the text turn of the Picco and of the X4 Pro's UC8179
+// panels (its other two controllers have none).
 inline bool gray16Available() {
-#if CROSSPOINT_GRAY16_PLANES || FREEINK_DEVICE_PICCO
+#if CROSSPOINT_GRAY16_PLANES || CROSSPOINT_GRAY16_IMAGE
   return display.supportsGray16Planes() || display.gray16DeepLevels() != 0;
 #else
   return false;

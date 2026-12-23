@@ -36,6 +36,10 @@ class SortMenu {
   // requestUpdate() + skip other input.
   bool checkTrigger(const MappedInputManager& input, SortMode current, const SortOption* options, int count);
 
+  // Open the menu directly, for a host that binds it to another key as well
+  // (Library / Files: the front Right button). Same contract as checkTrigger.
+  bool open(SortMode current, const SortOption* options, int count);
+
   // Drive the modal. Up/Down move the field cursor; Confirm selects/flips (see class comment);
   // Back or a second Power short-press closes. Returns true only on close, writing the chosen
   // mode to *outMode. While it returns false the host should requestUpdate() to reflect the

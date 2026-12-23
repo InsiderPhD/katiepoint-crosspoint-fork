@@ -214,8 +214,6 @@ const FontLayoutPreviewActivity::Row FontLayoutPreviewActivity::kRows[] = {
     {StrId::STR_PARAGRAPH_INDENT, RowKind::Enum, &CrossPointSettings::paragraphIndent, kIndentLabels,
      TextLayoutOptions::PARAGRAPH_INDENT_COUNT, 0, 0, 0, false, false},
     {StrId::STR_BIONIC_READING, RowKind::Toggle, &CrossPointSettings::bionicReading, nullptr, 0, 0, 0, 0, false, false},
-    {StrId::STR_TEXT_AA, RowKind::TextAa, &CrossPointSettings::textAntiAliasing, kTextAaLabels, TextAaMode::Count, 0, 0,
-     0, false, false},
     {StrId::STR_READER_DARK_MODE, RowKind::Toggle, &CrossPointSettings::darkMode, nullptr, 0, 0, 0, 0, false, false},
     {StrId::STR_ORIENTATION, RowKind::Enum, &CrossPointSettings::orientation, kOrientLabels,
      CrossPointSettings::ORIENTATION_COUNT, 0, 0, 0, false, true},
@@ -226,6 +224,8 @@ const FontLayoutPreviewActivity::Row FontLayoutPreviewActivity::kRows[] = {
 
     // Book Settings only (see rowInMode): reader options that live in the flat
     // Settings list globally, offered here so one book can differ.
+    {StrId::STR_TEXT_AA, RowKind::TextAa, &CrossPointSettings::textAntiAliasing, kTextAaLabels, TextAaMode::Count, 0, 0,
+     0, false, false},
     {StrId::STR_HYPHENATION, RowKind::Toggle, &CrossPointSettings::hyphenationEnabled, nullptr, 0, 0, 0, 0, false,
      false},
     {StrId::STR_IMAGES, RowKind::Enum, &CrossPointSettings::imageRendering, kImageLabels,
@@ -241,7 +241,8 @@ bool FontLayoutPreviewActivity::rowInMode(const Row& row, const Mode mode) {
   // Device-wide by design: both are flipped from the reader menu and by reader
   // actions, and a per-book copy would fight those.
   const bool globalOnly = row.field == &CrossPointSettings::darkMode || row.field == &CrossPointSettings::orientation;
-  const bool bookOnly = row.kind == RowKind::Action || row.field == &CrossPointSettings::hyphenationEnabled ||
+  const bool bookOnly = row.kind == RowKind::Action || row.kind == RowKind::TextAa ||
+                        row.field == &CrossPointSettings::hyphenationEnabled ||
                         row.field == &CrossPointSettings::imageRendering ||
                         row.field == &CrossPointSettings::imageGrayscale;
   return mode == Mode::Book ? !globalOnly : !bookOnly;
@@ -385,18 +386,11 @@ void FontLayoutPreviewActivity::changeRow(const Row& row) {
     case RowKind::Toggle:
       SETTINGS.*(row.field) = !(SETTINGS.*(row.field));
       break;
-    case RowKind::TextAa: {
-      if (mode == Mode::Book) {
-        // textGray16 is device-wide (not a BookSettings field): a book only
-        // chooses AA on or off, and shows 16-Level when the device draws it.
-        SETTINGS.textAntiAliasing = !SETTINGS.textAntiAliasing;
-        break;
-      }
-      const uint8_t current = TextAaMode::selected(SETTINGS.textAntiAliasing, SETTINGS.textGray16);
-      TextAaMode::apply(static_cast<uint8_t>((current + 1) % TextAaMode::optionCount()), SETTINGS.textAntiAliasing,
-                        SETTINGS.textGray16);
+    case RowKind::TextAa:
+      // textGray16 is device-wide (not a BookSettings field): a book only
+      // chooses AA on or off, and shows 16-Level when the device draws it.
+      SETTINGS.textAntiAliasing = !SETTINGS.textAntiAliasing;
       break;
-    }
     case RowKind::Value: {
       int v = SETTINGS.*(row.field);
       v += row.valStep;

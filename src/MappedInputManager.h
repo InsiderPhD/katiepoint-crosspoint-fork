@@ -77,12 +77,6 @@ class MappedInputManager {
   // it is reported once through wasReaderSwipe() for the reader to dispatch.
   // An unbound swipe keeps its usual injection.
   void setReaderSwipeBindings(bool enabled) { readerSwipeBindings = enabled; }
-  // When true (the EPUB reading page while Hold Action is Look Up & Highlight,
-  // see Activity::dragsHighlight), a drag across the text is a highlight, so a
-  // plain mid-screen swipe does nothing: no Reader Controls direction slot, no
-  // side-key injection. Swipes in from an edge (Edge Swipe Actions, Reader
-  // Controls' edge slots, the Picco's bottom-edge Home) always still act.
-  void setPlainSwipesIgnored(bool enabled) { plainSwipesIgnored = enabled; }
   // True when a contact moving between two logical points is a swipe in from
   // an edge that will act on release (an edge slot or Edge Swipe Action is
   // bound there). Drag consumers on the reading page check it so they never
@@ -391,7 +385,6 @@ class MappedInputManager {
   bool confirmSwipeIgnored = false;
   bool pageSwipesIgnored = false;
   bool readerSwipeBindings = false;
-  bool plainSwipesIgnored = false;
   bool edgeSwipeActions = false;
   bool edgeSwipeBackOnly = false;
   // SETTINGS.edgeSwipeAction(edge), minus everything but Back while paused.

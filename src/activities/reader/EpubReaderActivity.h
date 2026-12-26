@@ -189,11 +189,14 @@ class EpubReaderActivity final : public Activity {
   // Hold Action = Look Up & Highlight's drag-to-clip (see handleDragClip).
   // Idle: no contact. Tracking: a contact that may still become a clip, first
   // seen at dragClipStart. Spent: this contact already had its one try (or is
-  // a swipe) and stays what it is until the finger lifts.
+  // a swipe) and stays what it is until the finger lifts. dragClipRested: the
+  // finger stayed put long enough before moving for the drag to be deliberate.
   enum class DragClip : uint8_t { Idle, Tracking, Spent };
   DragClip dragClip = DragClip::Idle;
   int16_t dragClipStartX = 0;
   int16_t dragClipStartY = 0;
+  unsigned long dragClipStartMs = 0;
+  bool dragClipRested = false;
 #endif
   bool showBookmarkMessage = false;
   bool bookmarkMessageWasRemoval = false;
@@ -490,9 +493,10 @@ class EpubReaderActivity final : public Activity {
   bool startClipSelection(int anchorX = -1, int anchorY = -1, bool forLookup = false, bool liveContact = false,
                           bool selectMode = false, bool dragEntry = false, bool clipOnDrag = false);
 #if FREEINK_CAP_TOUCH
-  // Hold Action = Look Up & Highlight: a contact that lands on a word and moves
-  // a swipe's distance becomes a clip drag (start word -> finger, lift saves)
-  // instead of a swipe. True when the selector opened and loop() must return.
+  // Hold Action = Look Up & Highlight: a contact that lands on a word, rests
+  // there a moment and then moves a swipe's distance becomes a clip drag (start
+  // word -> finger, lift saves). A quick swipe never does: it runs its swipe
+  // binding. True when the selector opened and loop() must return.
   bool handleDragClip();
   // Hold Action = Ask: the hold at (holdX, holdY) has been released and
   // suppressed; list Look Up / Clip / Select Text and open the chosen mode on
@@ -564,7 +568,5 @@ class EpubReaderActivity final : public Activity {
   bool consumesTouchInput() const override { return true; }
   // Runs Reader Controls' swipe and edge-swipe bindings (X4 Pro / Picco).
   bool dispatchesReaderSwipes() const override { return true; }
-  // Hold Action = Look Up & Highlight: a drag on the text clips (handleDragClip).
-  bool dragsHighlight() const override;
   ScreenshotInfo getScreenshotInfo() const override;
 };

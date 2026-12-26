@@ -258,9 +258,26 @@ bool Section::loadSectionFile(const int fontId, const float lineCompression, con
     }
   }
 
-  serialization::readPod(file, pageCount);
+  // The page count and offsets are placeholders (0) until finalizeSectionBuild() patches them.
+  // A crash or reset mid-build skips abortSectionBuild() and leaves the file like that: without
+  // this check it loads as a valid chapter of 0 pages and shows "Empty chapter" for good. A
+  // finished file always has every offset past the header, even when the chapter has no pages.
+  uint16_t filePageCount = 0;
+  bool finished = serialization::tryReadPod(file, filePageCount);
+  const uint32_t fileSize = file.size();
+  for (uint32_t i = 0; finished && i < TRAILING_OFFSETS; ++i) {
+    uint32_t offset = 0;
+    finished = serialization::tryReadPod(file, offset) && offset >= HEADER_SIZE && offset <= fileSize;
+  }
   // Explicit close() required: member variable persists beyond function scope
   file.close();
+  if (!finished) {
+    LOG_ERR("SCT", "Section %d was left unfinished (%u bytes); rebuilding", spineIndex,
+            static_cast<unsigned>(fileSize));
+    clearCache();
+    return false;
+  }
+  pageCount = filePageCount;
   LOG_DBG("SCT", "Deserialization succeeded: %d pages", pageCount);
   // A cache built before the table existed gets its count recorded on first use; a no-op SD-wise
   // once the table already says so.

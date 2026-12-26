@@ -1328,7 +1328,7 @@ void EpubReaderActivity::loop() {
   }
 
 #if FREEINK_CAP_TOUCH
-  // ── Hold Action = Look Up & Highlight: a drag that starts on a word clips ──
+  // ── Hold Action = Look Up & Highlight: rest on a word, then drag: clips ──
   if (handleDragClip()) return;
 
   // ── Tap-and-hold zones (configurable; default Clip in every zone) ─────────
@@ -2690,10 +2690,6 @@ bool EpubReaderActivity::startClipSelection(const int anchorX, const int anchorY
   return true;
 }
 
-bool EpubReaderActivity::dragsHighlight() const {
-  return SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_LOOKUP_HIGHLIGHT;
-}
-
 #if FREEINK_CAP_TOUCH
 void EpubReaderActivity::askHoldAction(const int holdX, const int holdY) {
   // Rows in display order. Delete Highlight is listed only for a hold on a
@@ -2779,6 +2775,8 @@ bool EpubReaderActivity::handleDragClip() {
     dragClip = DragClip::Tracking;
     dragClipStartX = static_cast<int16_t>(lx);
     dragClipStartY = static_cast<int16_t>(ly);
+    dragClipStartMs = millis();
+    dragClipRested = false;
     return false;
   }
   // The finger as heldTouchPoint() sees it: nothing while the contact is
@@ -2795,6 +2793,8 @@ bool EpubReaderActivity::handleDragClip() {
     dragClip = DragClip::Tracking;
     dragClipStartX = static_cast<int16_t>(lx);
     dragClipStartY = static_cast<int16_t>(ly);
+    dragClipStartMs = millis();
+    dragClipRested = false;
     return false;
   }
 
@@ -2803,9 +2803,23 @@ bool EpubReaderActivity::handleDragClip() {
   // the tap zones, so starting the clip any earlier would take page turns away
   // from a finger that wobbled.
   constexpr int kDragStartPx = 60;
+  // The finger must first rest on the word: a swipe is already moving when it
+  // lands, a deliberate drag is not. Well short of the 1 s hold. Time counts only
+  // while the finger is seen near where it landed, so a stalled loop() cannot make
+  // a quick swipe look rested.
+  constexpr unsigned long kDragRestMs = 250;
+  constexpr int kDragRestSlopPx = 28;  // InputManager::TOUCH_TAP_SLOP_PX
   const int dx = lx - dragClipStartX;
   const int dy = ly - dragClipStartY;
-  if (dx * dx + dy * dy < kDragStartPx * kDragStartPx) return false;
+  const int movedSq = dx * dx + dy * dy;
+  if (!dragClipRested) {
+    if (movedSq > kDragRestSlopPx * kDragRestSlopPx) {
+      dragClip = DragClip::Spent;  // a swipe (or a wobbly tap), as if there were no drag
+      return false;
+    }
+    dragClipRested = millis() - dragClipStartMs >= kDragRestMs;
+  }
+  if (movedSq < kDragStartPx * kDragStartPx) return false;
 
   // One try per contact: whichever way it goes, the rest of this contact is
   // either the selector's drag or a swipe.
@@ -2813,9 +2827,9 @@ bool EpubReaderActivity::handleDragClip() {
   // A pull in from an edge that has an action stays an edge swipe even when it
   // starts on a word near the margin: edge swipes (Back among them) always work.
   if (mappedInput.isActiveEdgeSwipe(dragClipStartX, dragClipStartY, lx, ly)) return false;
-  // Off the text (a margin, a picture, blank space) it is a plain swipe, which
-  // does nothing in this mode (dragsHighlight). On a word the selector adopts
-  // the live contact; its ownsSwipes() keeps the lift from being injected.
+  // Off the text (a margin, a picture, blank space) it is a plain swipe and runs
+  // its binding on the lift. On a word the selector adopts the live contact; its
+  // ownsSwipes() keeps the lift from being injected.
   return startClipSelection(dragClipStartX, dragClipStartY, /*forLookup=*/false, /*liveContact=*/true,
                             /*selectMode=*/false, /*dragEntry=*/true);
 }
@@ -2846,6 +2860,7 @@ void EpubReaderActivity::confirmDeleteClippingAt(const size_t index) {
     // Queues the BookFusion highlight (and the crosspoint-sync copy) for
     // deletion on the next sync; My Clippings.txt keeps its text, as the
     // clipping list's delete does.
+    RenderLock lock(*this);  // as in saveClipping()
     const bool removed = CLIPPINGS.removeClippingAt(index);
     if (!removed) LOG_ERR("CLIP", "Failed to delete clipping %u", static_cast<unsigned>(index));
     GUI.drawPopup(renderer, removed ? tr(STR_HIGHLIGHT_DELETED) : tr(STR_HIGHLIGHT_DELETE_FAILED));
@@ -2868,6 +2883,7 @@ void EpubReaderActivity::deletePageClippings() {
     ++count;
   }
   if (count == 0) {
+    RenderLock lock(*this);  // as in saveClipping()
     GUI.drawPopup(renderer, tr(STR_NO_CLIPPINGS_ON_PAGE));
     delay(1000);
     requestUpdate();
@@ -2899,6 +2915,7 @@ void EpubReaderActivity::deletePageClippings() {
     // Highest index first, so the indices still to go are not shifted by the
     // removals. Each one queues its BookFusion highlight and crosspoint-sync
     // copy for deletion on the next sync (ClippingStore journals).
+    RenderLock lock(*this);  // as in saveClipping()
     int removed = 0;
     for (size_t i = std::min<size_t>(CLIPPINGS.getClippings().size(), 64); i-- > 0;) {
       if (!(set & (1ull << i))) continue;
@@ -2923,6 +2940,11 @@ void EpubReaderActivity::deletePageClippings() {
 void EpubReaderActivity::saveClipping(const ClippingResult& clip, const std::string& bookTitle,
                                       const std::string& author, const std::string& chapterTitle) {
   if (clip.text.empty()) return;
+  // Result handlers run unlocked, and the selection screen's last requestUpdate()
+  // may still be queued: without the lock the render task draws the page (walking
+  // the clipping list, on the other core of an S3) while this changes the list and
+  // drives the panel. Held through the delay so the popup stays up.
+  RenderLock lock(*this);
   const size_t clippingIndex = CLIPPINGS.getClippings().size();
   const auto addResult =
       CLIPPINGS.addClipping(static_cast<uint16_t>(currentSpineIndex), clip.sectionPage, clip.endSectionPage,

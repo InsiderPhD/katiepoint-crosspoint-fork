@@ -168,7 +168,7 @@ Defaults:
 | **Tap left** | Previous page |
 | **Tap middle** | Open reader menu |
 | **Tap right** | Next page |
-| **Hold** | Look Up & Highlight — tap a word to look it up, drag across words to clip (see **Hold Action** below) |
+| **Hold** | Look Up & Highlight — tap a word to look it up, touch, pause and drag across words to clip (see **Hold Action** below) |
 | **Home pad, tap** | Add bookmark |
 | **Home pad, double tap** | Open reader menu |
 | **Home pad, hold** | Open reader menu *(fixed — see [Hardware Overview](#controls-on-the-x4-pro-experimental))* |
@@ -181,7 +181,7 @@ Defaults:
 | **Dictionary** | Looks up the word under your finger when you lift it. Keep the finger down and slide to another word to look up the whole phrase instead. |
 | **Highlight** | Starts a clipping at the word under your finger. Keep the finger down and slide to the last word, then lift, to save that passage; lift without sliding and the word stays marked, ready for a tap on the last word (see [Bookmarks & Clippings](#8-bookmarks--clippings)). |
 | **Select Text** | Selects the word under your finger; keep the finger down and slide to select more. When you lift, the selection stays with a handle at each end and a small toolbar: **Look Up** (shown only when a dictionary is chosen) and **Clip**. Drag either handle to change the selection, tap **Clip** to save it as a clipping (no dictionary needed) or **Look Up** to look it up. Hold another word to start again there; tap anywhere off the selection, or **Back**, to cancel. The selection stays on the visible page. |
-| **Look Up & Highlight** *(default)* | A **tap** on a word looks it up straight away. **Touch a word and drag** to the last word you want, then lift, to save a clipping; no hold needed (holding a word and dragging works too, as in **Highlight**). Because a drag across the page is a clipping, plain swipes are switched off in this mode: turn pages with a tap or the side keys. Swipes in from a screen edge (**Gestures**, Back among them) always work, even when they start on a word near the margin. Taps on blank space, a margin or a picture still do what that tap zone is set to, and so does every tap until a dictionary is chosen. The side keys turn pages as usual. |
+| **Look Up & Highlight** *(default)* | A **tap** on a word looks it up straight away. **Touch a word, pause for a moment, then drag** to the last word you want and lift to save a clipping. A quarter of a second is enough (a full hold and drag works too, as in **Highlight**); a quick swipe is still a swipe and does what it is set to in Reader Controls (down is the next page, up the previous one). Swipes in from a screen edge (**Gestures**, Back among them) always work, even when they start on a word near the margin. Taps on blank space, a margin or a picture still do what that tap zone is set to, and so does every tap until a dictionary is chosen. The side keys turn pages as usual. |
 
 In **Dictionary**, **Highlight**, **Select Text** and **Look Up & Highlight** a hold on a margin, a picture or the gap between paragraphs does nothing, and the per-zone hold actions are switched off (your choices are kept and come back when you return to **Shortcut**). Dictionary still needs a dictionary to be chosen first. XTC books have no selectable words, so a hold does nothing there in these modes.
 

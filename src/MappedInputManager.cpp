@@ -239,9 +239,7 @@ void MappedInputManager::processTouchInput() const {
     const bool edgeActionWins = edgeSwipeActions && bound < CrossPointSettings::READER_SWIPE_EDGE_LEFT &&
                                 edge < CrossPointSettings::READER_SWIPE_COUNT &&
                                 activeEdgeAction(edge) != CrossPointSettings::EDGE_ACTION_NONE;
-    // While a drag on the text highlights, only an edge slot dispatches.
-    const bool plainIgnored = plainSwipesIgnored && bound < CrossPointSettings::READER_SWIPE_EDGE_LEFT;
-    if (bound < CrossPointSettings::READER_SWIPE_COUNT && !edgeActionWins && !plainIgnored) {
+    if (bound < CrossPointSettings::READER_SWIPE_COUNT && !edgeActionWins) {
       LOG_INF("TIMING", "input: reader swipe slot %u", bound);  // GOHOME-TIMING
       readerSwipe = bound;
       return;
@@ -327,13 +325,6 @@ void MappedInputManager::processTouchInput() const {
     }
   }
 #endif
-
-  // Look Up & Highlight: a drag on the page is a highlight gesture, so a plain
-  // swipe has no meaning here. Edge swipes were handled above.
-  if (plainSwipesIgnored) {
-    LOG_DBG("INPUT", "Swipe logical=(%d,%d) -> plain swipe ignored, drag highlights", ldx, ldy);
-    return;
-  }
 
   // On the reading page every plain swipe is a Reader Controls slot: a bound
   // one was dispatched above, and an empty one does nothing. It is not passed
